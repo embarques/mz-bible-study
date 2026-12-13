@@ -87,6 +87,7 @@ pub fn build_study(
         let result = crate::export::export_to(&snapshot_pptx, &crate::export::default_pdf_path(&output)).and_then(|pdf| {
             let bbox = super::youth_report::verify(&pdf, order.len())?;
             super::youth_report::verify_body_floors(&bbox, &work, &order)?;
+            super::youth_report::verify_purpose_boxes(&bbox, &work, &order, &study)?;
             super::youth_report::verify_scripture(&pdf, &study)?;
             super::youth_report::verify_bodies(&pdf, &study)?;
             Ok(pdf)
@@ -95,7 +96,7 @@ pub fn build_study(
             super::youth_report::write(&output, "pdf_failed", &format!("{error:#}"))?;
             return Err(error).context("PDF export or verification failed; retry lamad export-pdf with the saved PPTX");
         }
-        super::youth_report::write(&output, "complete", "PowerPoint validated; PDF verbatim text, scripture sections, packing, bounds and logo floors checked")?;
+        super::youth_report::write(&output, "complete", "PowerPoint validated; PDF verbatim text, scripture sections, packing, purpose cards, bounds and logo floors checked")?;
     }
 
     Ok(output)

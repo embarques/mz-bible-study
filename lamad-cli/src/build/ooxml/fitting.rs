@@ -232,11 +232,12 @@ impl Panel {
         let max = if self.sans {
             44
         } else if name == "CuadroTexto 8" {
-            30
+            (super::body::section_title_font_sz_hundredths(text) / 100).min(30)
         } else {
             42
         };
-        let size = (24..=max)
+        let minimum = if name == "CuadroTexto 8" { 20 } else { 24 };
+        let size = (minimum..=max)
             .rev()
             .map(|n| n * 100)
             .find(|size| self.fits(text, *size))
@@ -264,6 +265,19 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn measured_section_fitting_respects_the_long_title_qc_cap() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("slide.xml");
+        fs::write(&path, r#"<p:sp><p:nvSpPr><p:cNvPr name="CuadroTexto 8"/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="1000000"/><a:ext cx="4000000" cy="2500000"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:rPr sz="2800"/><a:t>Título.</a:t></a:r></a:p></p:txBody></p:sp>"#).unwrap();
+        let panel = Panel::read(&path, "CuadroTexto 8").unwrap();
+        let title = "3- NUESTRO DEBER, COMO CIUDADANOS DEL REINO";
+        panel.apply(&path, "CuadroTexto 8", title).unwrap();
+        let xml = fs::read_to_string(&path).unwrap();
+        let sizes = Regex::new(r#"sz="(\d+)""#).unwrap();
+        assert!(sizes.captures_iter(&xml).all(|c| c[1].parse::<u32>().unwrap() <= 2800));
+    }
+
     #[test]
     fn inherited_verse_frame_is_clamped_before_measurement() {
         let temp = tempfile::tempdir().unwrap();

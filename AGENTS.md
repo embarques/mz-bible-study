@@ -498,3 +498,11 @@ These rules apply to **both Lectura Bíblica and every Texto Bíblico**, not jus
 Implementation: `lamad-cli/src/content/youth_sections.rs` shares passage splitting; `lamad-cli/src/build/ooxml/fitting.rs` shares scripture-page creation; `lamad-cli/src/build/youth_report.rs` audits actual XML/PDF output. Keep the adult builder and youth master template intact.
 
 **Measure scripture with the template font:** youth Texto Bíblico uses Calibri; Lectura uses Arial. Never substitute Arial metrics for Calibri when deciding whether another whole verse fits. Quality gates must test deliberate sparse body continuations as well as sparse verse continuations, and omitted/repeated body text as well as scripture text.
+
+**Youth long-title fitting:** measured fitting must never enlarge scenic titles beyond `section_title_font_sz_hundredths`; the length cap and geometric fitting both apply. Keep the title above its divider/citation. Regression fixture: estudio 11, “NUESTRO DEBER, COMO CIUDADANOS DEL REINO”.
+
+**Youth scenic contrast:** choose title and citation colors independently from their actual image bands, as adult does. A dark scene on the right must not force white letters onto a bright gold/cream left panel.
+
+**Youth Propósitos fit:** retain 36pt and the three-card staircase. Cached SmartArt text frames must use the blue-card interior; measure Calibri Light, enlarge a card and shift following cards/arrows only as needed within the slide. Fail if it cannot fit. Audit the actual PDF purpose wording and each word’s bounds against its own blue card; text touching/outside the border blocks completion. Never shrink the purposes below 36pt or truncate their wording.
+
+Propósitos arrows must end before the following card’s text begins. The PDF card audit must reject any word overlapping a decorative arrow, as well as words outside or touching the blue card.

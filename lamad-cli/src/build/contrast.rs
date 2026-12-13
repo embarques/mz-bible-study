@@ -146,10 +146,29 @@ pub fn slide_media_path(slide_xml: &Path) -> Result<std::path::PathBuf> {
 /// After chrome text is filled, set title/verse/gray-line colours from the
 /// slide's scenic PNG. Safe on youth section + adult youth-clone image slides.
 pub fn apply_image_chrome_contrast(slide_xml: &Path) -> Result<TextTone> {
-    let media = slide_media_path(slide_xml)?;
-    let tone = tone_for_image(&media)?;
-    set_chrome_colors(slide_xml, tone, tone)?;
-    Ok(tone)
+    let text = fs::read_to_string(slide_xml)?;
+    let geometry = |name: &str| -> Result<(i64, i64, i64, i64)> {
+        let (start, end) = crate::build::ooxml::shape::shape_block(&text, name)?;
+        let shape = &text[start..end];
+        let off = Regex::new(r#"<a:off x="(-?\d+)" y="(-?\d+)""#)?;
+        let ext = Regex::new(r#"<a:ext cx="(\d+)" cy="(\d+)""#)?;
+        let p = off.captures(shape).context("chrome position missing")?;
+        let size = ext.captures(shape).context("chrome size missing")?;
+        Ok((p[1].parse()?, p[2].parse()?, size[1].parse()?, size[2].parse()?))
+    };
+    let image = image::open(slide_media_path(slide_xml)?)?;
+    let title = tone_for_band(&image, geometry("CuadroTexto 8")?)?;
+    let citation = tone_for_band(&image, geometry("CuadroTexto 3")?)?;
+    set_chrome_colors(slide_xml, title, citation)?;
+    Ok(title)
+}
+
+fn tone_for_band(img: &image::DynamicImage, (x, y, cx, cy): (i64, i64, i64, i64)) -> Result<TextTone> {
+    let (width, height) = img.dimensions();
+    let px = |value: i64| ((value.max(0) as f64 * width as f64 / 12_192_000.0) as u32).min(width);
+    let py = |value: i64| ((value.max(0) as f64 * height as f64 / 6_858_000.0) as u32).min(height);
+    let luma = mean_luma(img, px(x), py(y), px(x + cx), py(y + cy))?;
+    Ok(if luma < 0.54 { TextTone::LightOnDark } else { TextTone::DarkOnLight })
 }
 
 /// Choose independently for the actual title and citation bands on adult slides.
@@ -159,14 +178,7 @@ pub(crate) fn apply_adult_chrome_contrast(
     citation_band: (i64, i64, i64, i64),
 ) -> Result<()> {
     let img = image::open(slide_media_path(slide_xml)?)?;
-    let (width, height) = img.dimensions();
-    let tone = |(x, y, cx, cy): (i64, i64, i64, i64)| -> Result<TextTone> {
-        let px = |value| (value as f64 * width as f64 / 12_192_000.0) as u32;
-        let py = |value| (value as f64 * height as f64 / 6_858_000.0) as u32;
-        let luma = mean_luma(&img, px(x), py(y), px(x + cx).min(width), py(y + cy).min(height))?;
-        Ok(if luma < 0.54 { TextTone::LightOnDark } else { TextTone::DarkOnLight })
-    };
-    set_chrome_colors(slide_xml, tone(title_band)?, tone(citation_band)?)
+    set_chrome_colors(slide_xml, tone_for_band(&img, title_band)?, tone_for_band(&img, citation_band)?)
 }
 
 fn set_chrome_colors(slide_xml: &Path, title_tone: TextTone, citation_tone: TextTone) -> Result<()> {
@@ -221,6 +233,15 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
             .expect("encode");
         out
+    }
+
+    #[test]
+    fn bright_gold_text_band_stays_dark_even_with_a_dark_scene() {
+        let mut image = RgbImage::from_pixel(100, 80, Rgb([30, 25, 20]));
+        for y in 0..80 { for x in 0..40 { image.put_pixel(x, y, Rgb([225, 175, 80])); } }
+        let image = image::DynamicImage::ImageRgb8(image);
+        assert_eq!(tone_for_band(&image, (500_000, 500_000, 3_000_000, 2_000_000)).unwrap(), TextTone::DarkOnLight);
+        assert_eq!(tone_for_band(&image, (7_000_000, 500_000, 3_000_000, 2_000_000)).unwrap(), TextTone::LightOnDark);
     }
 
     #[test]
