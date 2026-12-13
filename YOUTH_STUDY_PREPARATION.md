@@ -57,12 +57,13 @@ Próximo for study 12.
 ## Outputs and verification
 
 The configured output resolves to the Youth sibling of Adult. Each study has
-powerpoint/, pdf/ and reports/. reports/build.json records building,
+powerpoint/ and pdf/ only. Internal reports live under
+generated/youth-reports/<deck basename>/. build.json records building,
 powerpoint_validated, pdf_failed or complete. Export checks PDF page count and
-extractable text and saves bounding-box evidence in reports/. Youth rebuilds
+extractable text and saves bounding-box evidence in the same internal folder. Youth rebuilds
 export a uniquely named temporary snapshot to avoid stale open PowerPoint copies,
-and check that each independent reading citation appears in the PDF. Scan validation also writes
-reports/scan-coverage.json. Explicit --force-prepare retains the previous
+and check that each independent reading citation appears in the PDF. Scan validation writes
+generated/youth-coverage/N/coverage.json. Explicit --force-prepare retains the previous
 section tree in a previous-youth-sections-* folder before replacement. Inspect the
 actual PDF for appearance and source wording. A failed export returns an error
 and can be retried using the saved PowerPoint.

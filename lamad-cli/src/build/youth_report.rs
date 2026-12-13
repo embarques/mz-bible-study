@@ -1,4 +1,4 @@
-//! Youth build receipts and rendered PDF checks, kept beside each study's outputs.
+//! Internal youth build receipts and rendered PDF checks.
 use anyhow::{bail, Context, Result};
 use std::{
     fs,
@@ -6,14 +6,13 @@ use std::{
     process::Command,
 };
 
+fn report_dir(artifact: &Path) -> Result<PathBuf> {
+    let stem = artifact.file_stem().context("artifact needs a filename")?;
+    Ok(crate::paths::generated_dir()?.join("youth-reports").join(stem))
+}
+
 pub(crate) fn write(output: &Path, stage: &str, detail: &str) -> Result<()> {
-    let parent = output.parent().context("output needs a parent")?;
-    let study = if parent.file_name().is_some_and(|name| name == "powerpoint") {
-        parent.parent().context("missing study directory")?
-    } else {
-        parent
-    };
-    let dir = study.join("reports");
+    let dir = report_dir(output)?;
     fs::create_dir_all(&dir)?;
     let report = serde_json::json!({"stage": stage, "detail": detail, "powerpoint": output,
         "pdf": crate::export::default_pdf_path(output)});
@@ -64,9 +63,8 @@ pub(crate) fn verify(pdf: &Path, expected_pages: usize) -> Result<PathBuf> {
         }
     }
     let report = pdf.with_extension("bbox.html");
-    // Intermediate geometry evidence belongs in reports, not in the PDF tray.
-    let parent = pdf.parent().context("PDF needs a parent")?;
-    let dir = parent.parent().unwrap_or(parent).join("reports");
+    // Keep diagnostic evidence in the internal workspace, outside deliverables.
+    let dir = report_dir(pdf)?;
     fs::create_dir_all(&dir)?;
     let name = report.file_name().context("missing report filename")?;
     let dest = dir.join(name);

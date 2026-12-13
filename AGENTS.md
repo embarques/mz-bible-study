@@ -473,7 +473,7 @@ If it fails: **fix and re-run** — do not tell the user the deck is ready.
 
 ### Youth CLI preparation and QA
 
-Use `lamad build -n N --audience youth` from the numbered text sections in `studies/youth/N/`; keep youth content and scan boundaries independent of adult. The CLI validates content, builds from the youth template, exports PDF, and writes `reports/build.json`. Update memorization citations in both diagram data and drawing XML. Measure body and whole-verse packs against the actual panel and logo floor; inherited verse frames may extend beyond the slide and must be clamped before fitting. See `YOUTH_STUDY_PREPARATION.md`.
+Use `lamad build -n N --audience youth` from the numbered text sections in `studies/youth/N/`; keep youth content and scan boundaries independent of adult. The CLI validates content, builds from the youth template, exports PDF, and writes internal reports under `generated/youth-reports/`. Finished study folders contain only `powerpoint/` and `pdf/`. Update memorization citations in both diagram data and drawing XML. Measure body and whole-verse packs against the actual panel and logo floor; inherited verse frames may extend beyond the slide and must be clamped before fitting. See `YOUTH_STUDY_PREPARATION.md`.
 
 **Youth Lectura passages:** follow the master template: one independent section per printed passage, citation on the first slide of each section and verses only on continuations. Store each passage in `02-lectura/block-NN.txt` (`CITA:` + whole verses), or JSON `lectura_bloques`. Never place a combined multi-book citation above the first passage.
 

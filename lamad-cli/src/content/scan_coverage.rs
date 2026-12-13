@@ -665,10 +665,6 @@ pub fn assert_youth_scan_coverage(
         "matched": matched, "required": required, "ratio": ratio, "missing": missing});
     let report_text = serde_json::to_string_pretty(&report)?;
     fs::write(dir.join("coverage.json"), &report_text)?;
-    let output = paths::study_pptx_path(crate::job::Audience::Youth, number, &study.titulo)?;
-    let report_dir = output.parent().and_then(Path::parent).context("missing study output folder")?.join("reports");
-    fs::create_dir_all(&report_dir)?;
-    fs::write(report_dir.join("scan-coverage.json"), report_text)?;
     if ratio < MIN_COVERAGE {
         bail!("youth scan coverage {:.0}% < 80%; inspect {}", ratio*100.0, dir.join("coverage.json").display());
     }
