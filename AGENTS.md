@@ -470,3 +470,7 @@ If it fails: **fix and re-run** — do not tell the user the deck is ready.
 - Don’t `ElementTree.write()` `[Content_Types].xml` or `presentation.xml.rels`.  
 - Don’t deliver a deck that fails `mzbs validate` / `scripts/validate_pptx.py`.  
 - Don’t leave `ns0:` prefixes in `[Content_Types].xml` or `presentation.xml.rels`.
+
+### Youth CLI preparation and QA
+
+Use `lamad build -n N --audience youth` from the numbered text sections in `studies/youth/N/`; keep youth content and scan boundaries independent of adult. The CLI validates content, builds from the youth template, exports PDF, and writes `reports/build.json`. Update memorization citations in both diagram data and drawing XML. Measure body and whole-verse packs against the actual panel and logo floor; inherited verse frames may extend beyond the slide and must be clamped before fitting. See `YOUTH_STUDY_PREPARATION.md`.

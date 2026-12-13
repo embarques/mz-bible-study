@@ -19,6 +19,10 @@ cargo run --release -- prepare --from 20 --to 22
 
 PDF export uses Microsoft PowerPoint by default. For an unattended run with LibreOffice installed, set `LAMAD_SOFFICE` to the path of its `soffice` executable before running `lamad prepare` or `lamad export-pdf`. Check the rendered PDFs for font substitutions and layout differences.
 
+### Build from supplied youth content
+
+Youth supports numbered text folders with its own template and three-page scan rules. See [Youth preparation and build](YOUTH_STUDY_PREPARATION.md) for validation, local builds, PDF export and recovery.
+
 ### Build from manually supplied adult content
 
 Put the manifest, numbered section folders, and scenic PNGs under

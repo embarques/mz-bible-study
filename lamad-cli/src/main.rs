@@ -287,9 +287,10 @@ async fn real_main() -> Result<()> {
             .await??;
             Ok(())
         }
-        Some(Commands::ValidateContent { study, audience }) => {
+        Some(Commands::ValidateContent { study, audience, pdf, first_page }) => {
             match Audience::from(audience) {
                 Audience::Adult => {
+                    if pdf.is_some() { bail!("--pdf on validate-content is currently youth-only"); }
                     lamad::content::validate_local_adult_study(study)?;
                     println!("OK: adult study {study} section files and scenic images");
                 }
@@ -300,6 +301,11 @@ async fn real_main() -> Result<()> {
                     };
                     let model = lamad::content::youth_sections::load(&path)?;
                     lamad::content::youth_sections::validate(&model)?;
+                    if let (Some(pdf), Some(first)) = (pdf, first_page) {
+                        let last = first.checked_add(2).ok_or_else(|| anyhow::anyhow!("page range overflow"))?;
+                        lamad::content::scan_coverage::assert_youth_scan_coverage(
+                            &model, &pdf, (first, last), cfg.pdftoppm_path.as_deref())?;
+                    }
                     println!("OK: youth study {study} content and scenic images");
                 }
             }

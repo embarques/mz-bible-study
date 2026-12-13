@@ -1,0 +1,241 @@
+//! Measure youth text in its own template panel, preserving the template geometry.
+use super::shape::{force_run_sz, shape_block, transform_shape};
+use ab_glyph::{Font, FontRef, ScaleFont};
+use anyhow::{bail, Context, Result};
+use regex::Regex;
+use std::{fs, path::Path};
+
+pub(crate) struct Panel {
+    width: f32,
+    height: f32,
+    bottom: i64,
+    top: i64,
+    sans: bool,
+}
+
+impl Panel {
+    pub(crate) fn read(path: &Path, name: &str) -> Result<Self> {
+        let xml = fs::read_to_string(path)?;
+        let (start, end) = shape_block(&xml, name)?;
+        let shape = &xml[start..end];
+        let off = Regex::new(r#"<a:off\b[^>]*y="(-?\d+)""#)?;
+        let ext = Regex::new(r#"<a:ext\b[^>]*cx="(\d+)"[^>]*cy="(\d+)""#)?;
+        let y: i64 = off.captures(shape).context("body position missing")?[1].parse()?;
+        let y = if name == "TextBox 4" { y.max(856_357) } else { y };
+        let size = ext.captures(shape).context("body size missing")?;
+        let width: i64 = size[1].parse()?;
+        let height: i64 = size[2].parse()?;
+        let logo_top = xml
+            .find(r#"name="Imagen 8""#)
+            .and_then(|pos| off.captures(&xml[pos..]))
+            .and_then(|caps| caps[1].parse::<i64>().ok());
+        let bottom = logo_top
+            .map(|top| top - 100_000)
+            .unwrap_or(y + height)
+            .min(y + height).min(5_897_880);
+        Ok(Self {
+            width: width as f32 / 12700.0 - 18.0,
+            height: (bottom - y) as f32 / 12700.0 - 12.0,
+            bottom,
+            top: y,
+            sans: name == "TextBox 4" || name == "CuadroTexto 5" && xml.contains("LECTURA BÍBLICA"),
+        })
+    }
+
+    fn fits(&self, text: &str, size: u32) -> bool {
+        static FONT: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+        static SANS: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+        let bytes = if self.sans {
+            SANS.get_or_init(|| fs::read("/System/Library/Fonts/Supplemental/Arial.ttf").ok())
+        } else {
+            FONT.get_or_init(|| {
+                fs::read("/System/Library/Fonts/Supplemental/Times New Roman.ttf").ok()
+            })
+        };
+        let font = FontRef::try_from_slice(
+            bytes
+                .as_deref()
+                .unwrap_or(include_bytes!("../../../assets/fonts/DejaVuSans-Bold.ttf")),
+        )
+        .expect("measurement font");
+        let points = size as f32 / 100.0;
+        let scaled = font.as_scaled(font.pt_to_px_scale(points * 0.75).unwrap());
+        let measure = |word: &str| {
+            word.chars()
+                .map(|c| scaled.h_advance(scaled.glyph_id(c)))
+                .sum::<f32>()
+        };
+        let space = measure(" ");
+        let mut lines = 0;
+        for paragraph in text.lines() {
+            lines += 1;
+            let mut used = 0.0;
+            for word in paragraph.split_whitespace() {
+                let next = measure(word);
+                if next > self.width {
+                    return false;
+                }
+                if used > 0.0 && used + space + next > self.width {
+                    lines += 1;
+                    used = next;
+                } else {
+                    used += if used == 0.0 { next } else { space + next };
+                }
+            }
+        }
+        lines as f32 * points * 1.2 <= self.height
+    }
+
+    pub(crate) fn pack(&self, original: &[String]) -> Vec<String> {
+        // Retain approved page breaks when every supplied pack fits.
+        if original.iter().all(|text| self.fits(text, 4200)) {
+            return original.to_vec();
+        }
+        let mut packs = Vec::new();
+        let mut current = String::new();
+        let mut sentences: Vec<String> = Vec::new();
+        for sentence in crate::pack::split_sentences(&original.join(" ")) {
+            if sentence.starts_with('(') && !sentences.is_empty() {
+                sentences.last_mut().unwrap().push(' ');
+                sentences.last_mut().unwrap().push_str(&sentence);
+            } else {
+                sentences.push(sentence);
+            }
+        }
+        for sentence in sentences {
+            let trial = if current.is_empty() {
+                sentence.clone()
+            } else {
+                format!("{current} {sentence}")
+            };
+            if !current.is_empty() && !self.fits(&trial, 4200) {
+                packs.push(std::mem::take(&mut current));
+            }
+            if current.is_empty() {
+                current = sentence;
+            } else {
+                current.push(' ');
+                current.push_str(&sentence);
+            }
+        }
+        if !current.is_empty() {
+            packs.push(current);
+        }
+        // Avoid a tiny final exclamation or closing sentence on its own page.
+        if packs.len() > 1 && packs.last().unwrap().chars().count() < 70 {
+            let last = packs.len() - 1;
+            let combined = format!("{} {}", packs[last - 1], packs[last]);
+            if self.fits(&combined, 3200) {
+                packs.pop();
+                *packs.last_mut().unwrap() = combined;
+            }
+        }
+        packs
+    }
+
+    pub(crate) fn verses(&self, verses: &[String], citation: &str) -> Vec<Vec<String>> {
+        let mut packs = Vec::new();
+        let mut current = Vec::new();
+        for verse in verses {
+            let mut trial = current.clone();
+            trial.push(verse.clone());
+            let text = if packs.is_empty() {
+                format!("{citation}\n{}", trial.join("\n"))
+            } else {
+                trial.join("\n")
+            };
+            if !current.is_empty() && !self.fits(&text, 4400) {
+                packs.push(std::mem::take(&mut current));
+            }
+            current.push(verse.clone());
+        }
+        if !current.is_empty() {
+            packs.push(current);
+        }
+        let count = packs.len();
+        if count > 1 && packs[count - 1].len() == 1 && packs[count - 2].len() > 1 {
+            let previous = packs[count - 2].last().unwrap().clone();
+            let combined = format!("{previous}\n{}", packs[count - 1][0]);
+            if self.fits(&combined, 4400) {
+                packs[count - 2].pop();
+                packs[count - 1].insert(0, previous);
+            }
+        }
+        packs
+    }
+
+    pub(crate) fn apply(&self, path: &Path, name: &str, text: &str) -> Result<()> {
+        let max = if self.sans {
+            44
+        } else if name == "CuadroTexto 8" {
+            30
+        } else {
+            42
+        };
+        let size = (24..=max)
+            .rev()
+            .map(|n| n * 100)
+            .find(|size| self.fits(text, *size))
+            .context("whole sentence cannot fit youth body at 24pt")?;
+        let xml = fs::read_to_string(path)?;
+        let xml = transform_shape(&xml, name, |shape| {
+            let off = Regex::new(r#"<a:off\b[^>]*y="(-?\d+)""#)?;
+            let y: i64 = off.captures(shape).context("body position missing")?[1].parse()?;
+            if self.bottom <= y {
+                bail!("body has no space above logo");
+            }
+            let ext = Regex::new(r#"(<a:ext\b[^>]*\bcy=")\d+""#)?;
+            let position = Regex::new(r#"(<a:off\b[^>]*y=")-?\d+""#)?;
+            let positioned = position.replace(shape, format!(r#"${{1}}{}""#, self.top));
+            let adjusted = ext
+                .replace(&positioned, format!(r#"${{1}}{}""#, self.bottom - self.top))
+                .into_owned();
+            Ok(force_run_sz(&adjusted, size))
+        })?;
+        fs::write(path, xml)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn inherited_verse_frame_is_clamped_before_measurement() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("slide.xml");
+        fs::write(&path, r#"<p:sp><p:nvSpPr><p:cNvPr name="TextBox 4"/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="-100000"/><a:ext cx="11888771" cy="8000000"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:rPr sz="4400"/><a:t>Verso.</a:t></a:r></a:p></p:txBody></p:sp>"#).unwrap();
+        let panel = Panel::read(&path, "TextBox 4").unwrap();
+        assert_eq!(panel.top, 856_357);
+        assert_eq!(panel.bottom, 5_897_880);
+        assert!(panel.height < 400.0);
+        panel.apply(&path, "TextBox 4", "Verso.").unwrap();
+        let xml = fs::read_to_string(path).unwrap();
+        assert!(xml.contains(r#"y="856357""#));
+        assert!(xml.contains(r#"cy="5041523""#));
+    }
+
+    #[test]
+    fn repacking_preserves_all_words_and_short_approved_pages() {
+        let panel = Panel {
+            width: 800.0,
+            height: 350.0,
+            bottom: 6_000_000,
+            top: 0,
+            sans: false,
+        };
+        let approved = vec![
+            "Una frase breve.".to_string(),
+            "Otra frase breve.".to_string(),
+        ];
+        assert_eq!(panel.pack(&approved), approved);
+        let long =
+            vec!["Una frase para comprobar la conservación de todas las palabras. ".repeat(30)];
+        let packs = panel.pack(&long);
+        assert!(packs.len() > 1);
+        assert_eq!(
+            packs.join(" ").split_whitespace().collect::<Vec<_>>(),
+            long[0].split_whitespace().collect::<Vec<_>>()
+        );
+    }
+}

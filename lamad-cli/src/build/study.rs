@@ -55,6 +55,7 @@ pub fn build_study(
         bail!("template not found: {}", base_pptx.display());
     }
 
+    super::youth_report::write(&output, "building", "Content validated; preparing youth template")?;
     let numero = study.numero_string();
     let work = paths::generated_dir()?.join(format!("build-{numero}"));
 
@@ -75,9 +76,17 @@ pub fn build_study(
     crate::validate::validate_pptx(&output)
         .context("validation failed — not exporting PDF")?;
 
+    super::youth_report::write(&output, "powerpoint_validated", "PowerPoint ready; PDF export pending")?;
     if export_pdf {
-        crate::export::export_one(&output)
-            .context("PDF export failed; retry with lamad export-pdf using the saved PPTX")?;
+        let result = crate::export::export_one(&output).and_then(|pdf| {
+            super::youth_report::verify(&pdf, order.len())?;
+            Ok(pdf)
+        });
+        if let Err(error) = result {
+            super::youth_report::write(&output, "pdf_failed", &format!("{error:#}"))?;
+            return Err(error).context("PDF export or verification failed; retry lamad export-pdf with the saved PPTX");
+        }
+        super::youth_report::write(&output, "complete", "PowerPoint validated; PDF page count and text checked")?;
     }
 
     Ok(output)
@@ -104,7 +113,8 @@ pub fn apply_study(build: &Path, study: &Study) -> Result<Vec<u32>> {
     )?;
 
     // Lectura — pack + allocate.
-    let lectura_packs = study.lectura_packs();
+    let lectura_panel = ooxml::fitting::Panel::read(&ooxml::slide_path(build, PROTO.lectura), "CuadroTexto 5")?;
+    let lectura_packs = lectura_panel.verses(&study.lectura_packs().concat(), &study.lectura.cita);
     let lectura_nums = ooxml::allocate_slides(build, PROTO.lectura, lectura_packs.len())?;
     order.extend(&lectura_nums);
     for (i, &n) in lectura_nums.iter().enumerate() {
@@ -118,6 +128,9 @@ pub fn apply_study(build: &Path, study: &Study) -> Result<Vec<u32>> {
             },
             VerseKind::Lectura,
         )?;
+        let visible = if i == 0 { format!("{}\n{}", study.lectura.cita, lectura_packs[i].join("\n")) }
+            else { lectura_packs[i].join("\n") };
+        lectura_panel.apply(&ooxml::slide_path(build, n), "CuadroTexto 5", &visible)?;
     }
 
     // Propósitos / Idea (in-place).
@@ -154,23 +167,34 @@ pub fn apply_study(build: &Path, study: &Study) -> Result<Vec<u32>> {
         .filter(|s| !s.is_empty())
     {
         ooxml::set_diagram_citation(&diagrams.join("data3.xml"), cite)?;
+        ooxml::set_diagram_citation(&diagrams.join("drawing3.xml"), cite)?;
     }
 
     // Comentario.
-    let comentario = study.comentario_packs();
+    let comentario_panel = ooxml::fitting::Panel::read(&ooxml::slide_path(build, PROTO.comentario), "Marcador de contenido 2")?;
+    let comentario_source = study.comentario_slides.clone().unwrap_or_else(|| vec![study.comentario.clone().unwrap_or_default()]);
+    let comentario = comentario_panel.pack(&comentario_source);
     let com_nums = ooxml::allocate_slides(build, PROTO.comentario, comentario.len())?;
     order.extend(&com_nums);
     for (&n, text) in com_nums.iter().zip(comentario.iter()) {
         ooxml::set_content_body(&ooxml::slide_path(build, n), text, None, false)?;
+        comentario_panel.apply(&ooxml::slide_path(build, n), "Marcador de contenido 2", text)?;
     }
 
     // Introducción header + bodies.
     order.push(PROTO.intro_header);
-    let intro = study.intro_packs();
+    let intro_path = ooxml::slide_path(build, PROTO.intro_header);
+    let header = std::fs::read_to_string(&intro_path)?;
+    std::fs::write(&intro_path, header.replace("sz=\"8000\"", "sz=\"6200\""))?;
+
+    let intro_panel = ooxml::fitting::Panel::read(&ooxml::slide_path(build, PROTO.intro), "Marcador de contenido 2")?;
+    let intro_source = study.introduccion_slides.clone().unwrap_or_else(|| vec![study.introduccion.clone().unwrap_or_default()]);
+    let intro = intro_panel.pack(&intro_source);
     let intro_nums = ooxml::allocate_slides(build, PROTO.intro, intro.len())?;
     order.extend(&intro_nums);
     for (&n, text) in intro_nums.iter().zip(intro.iter()) {
         ooxml::set_content_body(&ooxml::slide_path(build, n), text, None, false)?;
+        intro_panel.apply(&ooxml::slide_path(build, n), "Marcador de contenido 2", text)?;
     }
 
     // Points 1–3.
@@ -186,8 +210,11 @@ pub fn apply_study(build: &Path, study: &Study) -> Result<Vec<u32>> {
             &punto.rango,
             punto.n,
         )?;
+        let title_panel = ooxml::fitting::Panel::read(&ooxml::slide_path(build, sec_n), "CuadroTexto 8")?;
+        title_panel.apply(&ooxml::slide_path(build, sec_n), "CuadroTexto 8", &format!("{}- {}", punto.n, punto.titulo))?;
 
-        let tpacks = punto.punto_texto_packs();
+        let texto_panel = ooxml::fitting::Panel::read(&ooxml::slide_path(build, PROTO.texto), "TextBox 4")?;
+        let tpacks = texto_panel.verses(&punto.punto_texto_packs().concat(), &punto.rango);
         let texto_nums = ooxml::allocate_slides(build, PROTO.texto, tpacks.len())?;
         order.extend(&texto_nums);
         for (j, &n) in texto_nums.iter().enumerate() {
@@ -201,27 +228,36 @@ pub fn apply_study(build: &Path, study: &Study) -> Result<Vec<u32>> {
                 },
                 VerseKind::Texto,
             )?;
+            let visible = if j == 0 { format!("{}\n{}", punto.rango, tpacks[j].join("\n")) }
+                else { tpacks[j].join("\n") };
+            texto_panel.apply(&ooxml::slide_path(build, n), "TextBox 4", &visible)?;
         }
 
         for (letter, block) in [("A", &punto.a), ("B", &punto.b)] {
             let ab_title = format!("{}.{letter}- {}", punto.n, block.titulo);
-            let texts = block.ab_packs();
+            let panel = ooxml::fitting::Panel::read(&ooxml::slide_path(build, PROTO.ab), "Marcador de contenido 2")?;
+            let source = block.slides.clone().unwrap_or_else(|| vec![block.cuerpo.clone().unwrap_or_default()]);
+            let texts = panel.pack(&source);
             let ab_nums = ooxml::allocate_slides(build, PROTO.ab, texts.len())?;
             order.extend(&ab_nums);
             for (&n, text) in ab_nums.iter().zip(texts.iter()) {
                 let path = ooxml::slide_path(build, n);
                 ooxml::set_ab_title(&path, &ab_title)?;
                 ooxml::set_content_body(&path, text, None, false)?;
+                panel.apply(&path, "Marcador de contenido 2", text)?;
             }
         }
     }
 
     // Conclusión.
-    let conclusion = study.conclusion_packs();
+    let conclusion_panel = ooxml::fitting::Panel::read(&ooxml::slide_path(build, PROTO.conclusion), "CuadroTexto 5")?;
+    let conclusion_source = study.conclusion_slides.clone().unwrap_or_else(|| vec![study.conclusion.clone().unwrap_or_default()]);
+    let conclusion = conclusion_panel.pack(&conclusion_source);
     let conc_nums = ooxml::allocate_slides(build, PROTO.conclusion, conclusion.len())?;
     order.extend(&conc_nums);
     for (&n, text) in conc_nums.iter().zip(conclusion.iter()) {
         ooxml::set_content_body(&ooxml::slide_path(build, n), text, Some("CuadroTexto 5"), true)?;
+        conclusion_panel.apply(&ooxml::slide_path(build, n), "CuadroTexto 5", text)?;
     }
 
     // Próximo (omit entirely if the study says so — last study in a batch).

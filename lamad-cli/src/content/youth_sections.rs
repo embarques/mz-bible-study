@@ -1,47 +1,364 @@
-//! Youth content folders preserve the existing Study model and slide sequence.
-use std::path::{Path, PathBuf};
+//! Numbered youth sections use the youth Study model and its own slide sequence.
+use crate::{
+    job::Audience,
+    model::study::{AbBlock, Lectura, Numero, ParaMemorizar, Proximo, Punto, StringOrList, Study},
+    paths,
+};
 use anyhow::{bail, Context, Result};
-use crate::{job::Audience, model::study::Study, paths};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Serialize, Deserialize)]
+struct Manifest {
+    numero: Numero,
+    titulo: String,
+    base_biblica: Vec<String>,
+    omit_proximo: bool,
+    #[serde(default)]
+    template: Option<String>,
+    #[serde(default = "youth")]
+    audience: String,
+}
+fn youth() -> String {
+    "youth".into()
+}
 
 pub fn folder(number: u32) -> Result<PathBuf> {
     Ok(paths::studies_dir(Audience::Youth)?.join(number.to_string()))
 }
 
-/// Each file is one existing JSON field, making corrections local and reversible.
-/// Older single-file JSON studies remain supported by the builder.
+fn put(root: &Path, section: &str, file: &str, value: &str) -> Result<()> {
+    let dir = root.join(section);
+    fs::create_dir_all(&dir)?;
+    let file = dir.join(file);
+    if !file.exists() {
+        fs::write(file, format!("{}\n", value.trim()))?;
+    }
+    Ok(())
+}
+
+fn body(raw: &Option<String>, slides: &Option<Vec<String>>) -> String {
+    slides
+        .as_ref()
+        .map(|v| v.join("\n\n"))
+        .unwrap_or_else(|| raw.clone().unwrap_or_default())
+}
+
+fn passage(cite: &str, verses: &[String]) -> String {
+    format!("CITA: {cite}\n\n{}", verses.join("\n"))
+}
+
+/// Export missing files only. Existing section edits are authoritative.
 pub fn write(study: &Study) -> Result<PathBuf> {
-    let number: u32 = study.numero_string().parse().context("folder studies need a numeric number")?;
-    let dest = folder(number)?;
-    std::fs::create_dir_all(&dest)?;
-    let value = serde_json::to_value(study)?;
-    for (key, value) in value.as_object().context("study must be an object")? {
-        let path = dest.join(format!("{key}.json"));
-        // Existing edits belong to the user. Export only fields not yet supplied.
-        if !path.exists() {
-            std::fs::write(path, serde_json::to_string_pretty(value)?)?;
+    let dest = folder(study.numero_string().parse()?)?;
+    write_at(study, &dest)?;
+    Ok(dest)
+}
+
+/// Explicit re-preparation replaces the tree while retaining the prior edits.
+pub fn replace(study: &Study) -> Result<PathBuf> {
+    let dest = folder(study.numero_string().parse()?)?;
+    let parent = dest.parent().context("section folder needs a parent")?;
+    fs::create_dir_all(parent)?;
+    let staging = tempfile::tempdir_in(parent)?;
+    let fresh = staging.path().join("sections");
+    write_at(study, &fresh)?;
+    if dest.exists() {
+        let archive = tempfile::Builder::new().prefix("previous-youth-sections-").tempdir_in(parent)?;
+        let archive = archive.keep();
+        fs::rename(&dest, archive.join("sections"))?;
+    }
+    fs::rename(&fresh, &dest)?;
+    Ok(dest)
+}
+
+fn write_at(study: &Study, dest: &Path) -> Result<()> {
+    let manifest = Manifest {
+        numero: study.numero.clone(),
+        titulo: study.titulo.clone(),
+        base_biblica: study.base_biblica_lines(),
+        omit_proximo: study.proximo.is_none(),
+        template: study.template.clone(),
+        audience: youth(),
+    };
+    put(
+        dest,
+        "",
+        "manifest.toml",
+        &toml::to_string_pretty(&manifest)?,
+    )?;
+    put(dest, "01-title", "title.txt", &study.titulo)?;
+    put(
+        dest,
+        "01-title",
+        "base_biblica.txt",
+        &study.base_biblica_lines().join("\n"),
+    )?;
+    let verses = study
+        .lectura_slides
+        .as_ref()
+        .map(|v| v.concat())
+        .unwrap_or_else(|| study.lectura.versiculos.clone());
+    put(
+        dest,
+        "02-lectura",
+        "block-01.txt",
+        &passage(&study.lectura.cita, &verses),
+    )?;
+    put(
+        dest,
+        "03-propositos",
+        "content.txt",
+        &study.propositos.join("\n"),
+    )?;
+    put(
+        dest,
+        "04-idea-principal",
+        "content.txt",
+        &study.idea_principal,
+    )?;
+    put(
+        dest,
+        "05-para-memorizar",
+        "texto.txt",
+        &study.para_memorizar.texto,
+    )?;
+    put(
+        dest,
+        "05-para-memorizar",
+        "cita.txt",
+        study.para_memorizar.cita.as_deref().unwrap_or(""),
+    )?;
+    put(
+        dest,
+        "06-comentario",
+        "body.txt",
+        &body(&study.comentario, &study.comentario_slides),
+    )?;
+    put(
+        dest,
+        "07-introduccion",
+        "body.txt",
+        &body(&study.introduccion, &study.introduccion_slides),
+    )?;
+    let mut index = 8;
+    for (i, point) in study.puntos.iter().enumerate() {
+        let name = format!("{index:02}-tema-{}", i + 1);
+        put(
+            dest,
+            &name,
+            "header.txt",
+            &format!("TITULO: {}\nRANGO: {}", point.titulo, point.rango),
+        )?;
+        let verses = point
+            .texto_slides
+            .as_ref()
+            .map(|v| v.concat())
+            .unwrap_or_else(|| point.texto_biblico.clone());
+        put(
+            dest,
+            &name,
+            "texto-biblico.txt",
+            &passage(&point.rango, &verses),
+        )?;
+        for (letter, block) in [("A", &point.a), ("B", &point.b)] {
+            index += 1;
+            let name = format!("{index:02}-tema-{}-{letter}", i + 1);
+            put(dest, &name, "title.txt", &block.titulo)?;
+            put(dest, &name, "body.txt", &body(&block.cuerpo, &block.slides))?;
+        }
+        index += 1;
+    }
+    put(
+        dest,
+        &format!("{index:02}-conclusion"),
+        "body.txt",
+        &body(&study.conclusion, &study.conclusion_slides),
+    )?;
+    if let Some(next) = &study.proximo {
+        let name = format!("{:02}-proximo", index + 1);
+        put(dest, &name, "numero.txt", &next.numero.to_string())?;
+        put(dest, &name, "title.txt", &next.titulo)?;
+        put(
+            dest,
+            &name,
+            "base_biblica.txt",
+            &next
+                .base_biblica
+                .as_ref()
+                .map(|v| v.as_lines())
+                .unwrap_or_default()
+                .join("\n"),
+        )?;
+    }
+    // Preserve legacy/custom image locations using a portable list.
+    put(
+        dest,
+        "images",
+        "paths.txt",
+        &study.section_images.join("\n"),
+    )?;
+    Ok(())
+}
+
+fn read(path: &Path) -> Result<String> {
+    fs::read_to_string(path)
+        .with_context(|| format!("read {}", path.display()))
+        .map(|s| s.trim().to_owned())
+}
+
+fn section(root: &Path, kind: &str) -> Result<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let p = entry?.path();
+        if p.is_dir()
+            && p.file_name()
+                .and_then(|v| v.to_str())
+                .and_then(|v| v.split_once('-'))
+                .is_some_and(|(_, k)| k == kind)
+        {
+            found.push(p);
         }
     }
-    Ok(dest)
+    if found.len() != 1 {
+        bail!("expected one {kind} folder under {}", root.display());
+    }
+    Ok(found.remove(0))
+}
+
+fn load_passage(path: &Path) -> Result<Lectura> {
+    let text = read(path)?;
+    let mut lines = text.lines();
+    let cite = lines
+        .next()
+        .and_then(|v| v.strip_prefix("CITA:"))
+        .context("passage needs CITA:")?
+        .trim()
+        .to_owned();
+    let versiculos = lines
+        .filter(|v| !v.trim().is_empty())
+        .map(str::to_owned)
+        .collect();
+    Ok(Lectura {
+        cita: cite,
+        versiculos,
+    })
 }
 
 pub fn load(path: &Path) -> Result<Study> {
     if !path.is_dir() {
-        return Ok(serde_json::from_slice(&std::fs::read(path)?)?);
+        return Ok(serde_json::from_slice(&fs::read(path)?)?);
     }
-    let mut fields = serde_json::Map::new();
-    for entry in std::fs::read_dir(path)? {
-        let path = entry?.path();
-        if path.extension().and_then(|v| v.to_str()) != Some("json") { continue; }
-        let key = path.file_stem().and_then(|v| v.to_str()).context("invalid field filename")?;
-        fields.insert(key.to_owned(), serde_json::from_slice(&std::fs::read(&path)?)
-            .with_context(|| format!("read {}", path.display()))?);
+    let manifest: Manifest = toml::from_str(&read(&path.join("manifest.toml"))?)?;
+    if manifest.audience != "youth" {
+        bail!("youth folder has audience {}", manifest.audience);
     }
-    Ok(serde_json::from_value(fields.into())?)
+    let front =
+        |kind: &str, file: &str| -> Result<String> { read(&section(path, kind)?.join(file)) };
+    let mut puntos = Vec::new();
+    for n in 1..=3 {
+        let dir = section(path, &format!("tema-{n}"))?;
+        let header = read(&dir.join("header.txt"))?;
+        let field = |key: &str| -> Result<String> {
+            Ok(header
+                .lines()
+                .find_map(|v| v.strip_prefix(key))
+                .context("missing tema header field")?
+                .trim()
+                .to_owned())
+        };
+        let a = |letter: &str| -> Result<AbBlock> {
+            let dir = section(path, &format!("tema-{n}-{letter}"))?;
+            Ok(AbBlock {
+                titulo: read(&dir.join("title.txt"))?,
+                cuerpo: Some(read(&dir.join("body.txt"))?),
+                slides: None,
+            })
+        };
+        let verses = load_passage(&dir.join("texto-biblico.txt"))?;
+        let rango = field("RANGO:")?;
+        if rango != verses.cita {
+            bail!("tema {n} citation disagrees with Texto Bíblico");
+        }
+        puntos.push(Punto {
+            n,
+            titulo: field("TITULO:")?,
+            rango,
+            texto_biblico: verses.versiculos,
+            texto_slides: None,
+            a: a("A")?,
+            b: a("B")?,
+        });
+    }
+    let proximo = if manifest.omit_proximo {
+        None
+    } else {
+        let dir = section(path, "proximo")?;
+        Some(Proximo {
+            numero: Numero::Text(read(&dir.join("numero.txt"))?),
+            titulo: read(&dir.join("title.txt"))?,
+            base_biblica: Some(StringOrList::Many(
+                read(&dir.join("base_biblica.txt"))?
+                    .lines()
+                    .map(str::to_owned)
+                    .collect(),
+            )),
+        })
+    };
+    let image_list = path.join("images/paths.txt");
+    let section_images = if image_list.is_file() {
+        read(&image_list)?.lines().map(str::to_owned).collect()
+    } else {
+        (1..=3)
+            .map(|i| {
+                path.join(format!("images/section{i}.png"))
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    };
+    Ok(Study {
+        numero: manifest.numero,
+        titulo: front("title", "title.txt")?,
+        base_biblica: Some(StringOrList::Many(
+            front("title", "base_biblica.txt")?
+                .lines()
+                .map(str::to_owned)
+                .collect(),
+        )),
+        lectura: load_passage(&section(path, "lectura")?.join("block-01.txt"))?,
+        lectura_slides: None,
+        propositos: front("propositos", "content.txt")?
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+        idea_principal: front("idea-principal", "content.txt")?,
+        para_memorizar: ParaMemorizar {
+            texto: front("para-memorizar", "texto.txt")?,
+            cita: Some(front("para-memorizar", "cita.txt")?),
+        },
+        comentario: Some(front("comentario", "body.txt")?),
+        comentario_slides: None,
+        introduccion: Some(front("introduccion", "body.txt")?),
+        introduccion_slides: None,
+        conclusion: Some(front("conclusion", "body.txt")?),
+        conclusion_slides: None,
+        puntos,
+        proximo,
+        section_images,
+        audience: Some(youth()),
+        template: manifest.template,
+    })
 }
 
 pub fn validate(study: &Study) -> Result<()> {
-    if study.titulo.trim().is_empty() || study.idea_principal.trim().is_empty()
-        || study.para_memorizar.texto.trim().is_empty() {
+    if study.titulo.trim().is_empty()
+        || study.idea_principal.trim().is_empty()
+        || study.para_memorizar.texto.trim().is_empty()
+    {
         bail!("youth title, idea principal and memorization text are required");
     }
     if study.propositos.len() != 3 || study.propositos.iter().any(|s| s.trim().is_empty()) {
@@ -50,31 +367,54 @@ pub fn validate(study: &Study) -> Result<()> {
     if study.lectura.cita.trim().is_empty() || study.lectura_packs().is_empty() {
         bail!("youth lectura requires a citation and verses");
     }
-    for (name, packs) in [("comentario", study.comentario_packs()),
-        ("introduccion", study.intro_packs()), ("conclusion", study.conclusion_packs())] {
+    for (name, packs) in [
+        ("comentario", study.comentario_packs()),
+        ("introduccion", study.intro_packs()),
+        ("conclusion", study.conclusion_packs()),
+    ] {
         if packs.is_empty() || packs.iter().any(|s| s.trim().is_empty()) {
             bail!("youth {name} is incomplete");
         }
     }
-    if study.puntos.len() != 3 { bail!("youth requires three development points"); }
+    if study.puntos.len() != 3 {
+        bail!("youth requires three development points");
+    }
     for (index, point) in study.puntos.iter().enumerate() {
-        if point.n != index as u32 + 1 || point.titulo.trim().is_empty()
-            || point.rango.trim().is_empty() || point.punto_texto_packs().is_empty() {
-            bail!("youth point {} has missing title, citation or verses", index + 1);
+        if point.n != index as u32 + 1
+            || point.titulo.trim().is_empty()
+            || point.rango.trim().is_empty()
+            || point.punto_texto_packs().is_empty()
+        {
+            bail!(
+                "youth point {} has missing title, citation or verses",
+                index + 1
+            );
         }
         for block in [&point.a, &point.b] {
-            if block.titulo.trim().is_empty() || block.ab_packs().is_empty()
-                || block.ab_packs().iter().any(|s| s.trim().is_empty()) {
+            if block.titulo.trim().is_empty()
+                || block.ab_packs().is_empty()
+                || block.ab_packs().iter().any(|s| s.trim().is_empty())
+            {
                 bail!("youth point {} has incomplete A/B content", point.n);
             }
         }
     }
-    if study.section_images.len() != 3 { bail!("youth requires three section images"); }
+    if study.section_images.len() != 3 {
+        bail!("youth requires three section images");
+    }
     let root = paths::project_root()?;
-    let images: Vec<_> = study.section_images.iter().map(|p| {
-        let path = PathBuf::from(p);
-        if path.is_absolute() { path } else { root.join(path) }
-    }).collect();
+    let images: Vec<_> = study
+        .section_images
+        .iter()
+        .map(|p| {
+            let path = PathBuf::from(p);
+            if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            }
+        })
+        .collect();
     crate::build::assert_unique_image_files(&images, "youth section images")?;
     for path in images {
         if PathBuf::from(format!("{}.placeholder", path.display())).exists() {
@@ -91,19 +431,50 @@ pub fn validate(study: &Study) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn folder_loader_rejects_missing_required_content() {
-        let temp = tempfile::tempdir().unwrap();
-        std::fs::write(temp.path().join("numero.json"), "10").unwrap();
-        assert!(load(temp.path()).is_err());
+    fn sample() -> Study {
+        serde_json::from_value(serde_json::json!({
+            "numero":10, "titulo":"Prueba", "base_biblica":["Mateo 13:44"],
+            "lectura":{"cita":"Mateo 13:44", "versiculos":["44 Un versículo completo."]},
+            "propositos":["Uno","Dos","Tres"], "idea_principal":"Idea",
+            "para_memorizar":{"texto":"Texto","cita":"Mateo 13:44"},
+            "comentario_slides":["Primera frase.","Segunda frase."],
+            "introduccion":"Introducción íntegra.", "conclusion":"Conclusión íntegra.",
+            "puntos": (1..=3).map(|n| serde_json::json!({
+                "n":n,"titulo":format!("Tema {n}"),"rango":"Mateo 13:44",
+                "texto_biblico":["44 Un versículo completo."],
+                "A":{"titulo":"Punto A","cuerpo":"Contenido A."},
+                "B":{"titulo":"Punto B","cuerpo":"Contenido B."}
+            })).collect::<Vec<_>>(),
+            "section_images":["a.png","b.png","c.png"],
+            "proximo":{"numero":11,"titulo":"Siguiente","base_biblica":["Mateo 18:23-35"]}
+        }))
+        .unwrap()
     }
-
     #[test]
-    fn malformed_field_reports_its_filename() {
+    fn text_folder_roundtrip_preserves_content_and_edits() {
         let temp = tempfile::tempdir().unwrap();
-        std::fs::write(temp.path().join("lectura.json"), "{").unwrap();
-        let error = load(temp.path()).unwrap_err();
-        assert!(format!("{error:#}").contains("lectura.json"));
+        let study = sample();
+        write_at(&study, temp.path()).unwrap();
+        let loaded = load(temp.path()).unwrap();
+        assert_eq!(
+            loaded.comentario.as_deref(),
+            Some("Primera frase.\n\nSegunda frase.")
+        );
+        assert_eq!(loaded.lectura.versiculos, study.lectura.versiculos);
+        assert_eq!(loaded.puntos[2].b.cuerpo, study.puntos[2].b.cuerpo);
+        let file = temp.path().join("06-comentario/body.txt");
+        fs::write(&file, "Corrección del usuario.").unwrap();
+        write_at(&study, temp.path()).unwrap();
+        assert_eq!(
+            load(temp.path()).unwrap().comentario.as_deref(),
+            Some("Corrección del usuario.")
+        );
+    }
+    #[test]
+    fn incomplete_folder_does_not_silently_use_json_fields() {
+        let temp = tempfile::tempdir().unwrap();
+        write_at(&sample(), temp.path()).unwrap();
+        fs::remove_file(temp.path().join("09-tema-1-A/body.txt")).unwrap();
+        assert!(load(temp.path()).is_err());
     }
 }

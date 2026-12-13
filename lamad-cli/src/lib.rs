@@ -103,7 +103,7 @@ pub async fn run(mut job: PrepareJob, cfg: &Config) -> Result<()> {
         // and the cloud agent — only rebuild PPTX/PDF.
         let all_resumable = !job.force_prepare
             && !job.gen_images
-            && !(job.audience == Audience::Adult && job.generate)
+            && !job.generate
             && studies.iter().all(|n| {
                 agent::prepare::try_resume_deliverables(*n, job.audience, &root).is_some()
             });
@@ -311,7 +311,12 @@ fn estudio_ready_on_disk(study: u32, audience: Audience, root: &Path) -> bool {
         return paths::study_pptx_path(audience, study, &model.titulo).is_ok_and(|p| p.is_file())
             && paths::study_pdf_path(audience, study, &model.titulo).is_ok_and(|p| p.is_file());
     }
-    agent::prepare::try_resume_deliverables(study, audience, root).is_some()
+    let source = content::youth_sections::folder(study).ok().filter(|p| p.join("manifest.toml").is_file())
+        .or_else(|| agent::prepare::try_resume_deliverables(study, audience, root).map(|d| d.json));
+    let Some(source) = source else { return false; };
+    let Ok(model) = content::youth_sections::load(&source) else { return false; };
+    paths::study_pptx_path(audience, study, &model.titulo).is_ok_and(|p| p.is_file())
+        && paths::study_pdf_path(audience, study, &model.titulo).is_ok_and(|p| p.is_file())
 }
 
 /// Adult scans stay available until each study has both final files.
@@ -629,6 +634,32 @@ async fn prepare_one_study(one: PrepareOne<'_>) -> Result<StudyOutput> {
     }
     if job.gen_definicion && job.audience != Audience::Adult {
         bail!("--gen-definicion is adult-only");
+    }
+
+    if job.audience == Audience::Youth && !job.force_prepare && !job.gen_images {
+        let folder = content::youth_sections::folder(study)?;
+        if folder.join("manifest.toml").is_file() {
+            let model = content::youth_sections::load(&folder)?;
+            content::youth_sections::validate(&model)?;
+            if job.generate {
+                content::scan_coverage::assert_youth_scan_coverage(
+                    &model, pdf, pages, cfg.pdftoppm_path.as_deref())?;
+            }
+            progress::ok(format!("Youth section folders ready — resuming estudio {study} locally"));
+            if job.prepare_only {
+                return Ok(StudyOutput { study, json: folder, pptx: None, pdf: None });
+            }
+            let output = paths::study_pptx_path(Audience::Youth, study, &model.titulo)?;
+            let source = folder.clone();
+            let dest = output.clone();
+            let template = job.template.clone();
+            let export_pdf = job.export_pdf;
+            tokio::task::spawn_blocking(move || {
+                build::build_study(&source, &dest, template.as_deref(), Audience::Youth, export_pdf)
+            }).await??;
+            let exported = job.export_pdf.then(|| export::default_pdf_path(&output));
+            return Ok(StudyOutput { study, json: folder, pptx: Some(output), pdf: exported });
+        }
     }
 
     let make_req = |creds: crate::config::ProviderCreds| agent::prepare::PrepareRequest {
@@ -1107,14 +1138,24 @@ async fn prepare_one_study(one: PrepareOne<'_>) -> Result<StudyOutput> {
         });
     }
 
-    let json_path = &deliverables.json;
+    let mut source = deliverables.json.clone();
     if job.audience == Audience::Youth {
-        let model = content::youth_sections::load(json_path)?;
+        let folder = content::youth_sections::folder(study)?;
+        let input = if folder.is_dir() && !job.force_prepare { &folder } else { &source };
+        let model = content::youth_sections::load(input)?;
         content::youth_sections::validate(&model)?;
-        content::youth_sections::write(&model)?;
+        if job.generate || job.force_prepare {
+            content::scan_coverage::assert_youth_scan_coverage(&model, pdf, pages, cfg.pdftoppm_path.as_deref())?;
+        }
+        source = if job.force_prepare { content::youth_sections::replace(&model)? }
+            else { content::youth_sections::write(&model)? };
     }
-    let data: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(json_path)?)?;
+    let json_path = &source;
+    let data = if job.audience == Audience::Youth {
+        serde_json::to_value(content::youth_sections::load(json_path)?)?
+    } else {
+        serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(json_path)?)?
+    };
     let title = data
         .get("titulo")
         .and_then(|v| v.as_str())

@@ -139,3 +139,5 @@ mod tests {
         assert!(!out.contains(r#"val="C32D2E""#));
     }
 }
+
+pub(crate) mod fitting;

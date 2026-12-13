@@ -66,3 +66,11 @@ If **2** is missing on a single non-final study, **ask** for próximo: number, t
 | Conclusión body | Times New Roman 42pt; refs **bold** |
 
 OOXML pitfall: helpers that default to `bold=False` and delete `b="1"` will break Lectura, Texto, and A/B titles. Default = preserve; force unbold only for Base Bíblica citation lines and non-ref body spans when bolding inline refs.
+
+## Youth CLI regression checks
+
+- Use numbered youth text folders with manifest.toml and images/. Preserve legacy JSON support.
+- Update the memorization citation in both data3.xml and drawing3.xml.
+- Measure bodies and whole verses in youth prototype geometry, using the verse font for verses. Keep citations with their preceding sentence.
+- Verify PDF page count and inspect the last verse and body line above the logo.
+- Preserve the youth master and adult page discovery when updating youth.
