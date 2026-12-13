@@ -219,8 +219,22 @@ async fn real_main() -> Result<()> {
             let audience: Audience = args.audience.into();
             let template = args.template.clone().or(args.base.clone());
             if let Some(number) = args.study {
-                if audience != Audience::Adult {
-                    bail!("local section builds require --audience adult");
+                if audience == Audience::Youth {
+                    return tokio::task::spawn_blocking(move || {
+                        let folder = lamad::content::youth_sections::folder(number)?;
+                        let source = if folder.is_dir() { folder } else {
+                            paths::studies_dir(Audience::Youth)?.join(format!("{number}.json"))
+                        };
+                        let model = lamad::content::youth_sections::load(&source)?;
+                        lamad::content::youth_sections::validate(&model)?;
+                        let output = match args.output {
+                            Some(path) => path,
+                            None => paths::study_pptx_path(Audience::Youth, number, &model.titulo)?,
+                        };
+                        build::build_study(&source, &output, template.as_deref(),
+                            Audience::Youth, !args.no_export_pdf)?;
+                        Ok(())
+                    }).await?;
                 }
                 return tokio::task::spawn_blocking(move || {
                     let model = lamad::content::validate_local_adult_study(number)?;
@@ -273,12 +287,28 @@ async fn real_main() -> Result<()> {
             .await??;
             Ok(())
         }
-        Some(Commands::ValidateContent { study, audience }) => {
-            if Audience::from(audience) != Audience::Adult {
-                bail!("section validation currently supports adult studies");
+        Some(Commands::ValidateContent { study, audience, pdf, first_page }) => {
+            match Audience::from(audience) {
+                Audience::Adult => {
+                    if pdf.is_some() { bail!("--pdf on validate-content is currently youth-only"); }
+                    lamad::content::validate_local_adult_study(study)?;
+                    println!("OK: adult study {study} section files and scenic images");
+                }
+                Audience::Youth => {
+                    let folder = lamad::content::youth_sections::folder(study)?;
+                    let path = if folder.is_dir() { folder } else {
+                        paths::studies_dir(Audience::Youth)?.join(format!("{study}.json"))
+                    };
+                    let model = lamad::content::youth_sections::load(&path)?;
+                    lamad::content::youth_sections::validate(&model)?;
+                    if let (Some(pdf), Some(first)) = (pdf, first_page) {
+                        let last = first.checked_add(2).ok_or_else(|| anyhow::anyhow!("page range overflow"))?;
+                        lamad::content::scan_coverage::assert_youth_scan_coverage(
+                            &model, &pdf, (first, last), cfg.pdftoppm_path.as_deref())?;
+                    }
+                    println!("OK: youth study {study} content and scenic images");
+                }
             }
-            lamad::content::validate_local_adult_study(study)?;
-            println!("OK: adult study {study} section files and scenic images");
             Ok(())
         }
         Some(Commands::Validate { pptx }) => {

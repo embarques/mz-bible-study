@@ -44,3 +44,5 @@ pub fn build_adult_from_model(
 ) -> Result<PathBuf> {
     adult::study::build_from_model(study, output, template, export_pdf)
 }
+
+mod youth_report;

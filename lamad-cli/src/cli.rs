@@ -68,7 +68,7 @@ pub enum Commands {
     /// Without `--from`/`--to`/`-n` on a TTY, opens the interactive form.
     Prepare(PrepareArgs),
 
-    /// Build from study JSON or locally supplied adult section files.
+    /// Build from study JSON or locally supplied audience section files.
     Build(BuildArgs),
 
     /// Check local adult section files and scenic images without building.
@@ -77,6 +77,12 @@ pub enum Commands {
         study: u32,
         #[arg(long, value_enum, default_value_t = AudienceCli::Adult)]
         audience: AudienceCli,
+        /// Youth scan to compare against the local content.
+        #[arg(long, requires = "first_page")]
+        pdf: Option<PathBuf>,
+        /// First PDF sheet of the youth study's three content pages (1-based).
+        #[arg(long, requires = "pdf", value_parser = clap::value_parser!(u32).range(1..))]
+        first_page: Option<u32>,
     },
 
     /// Validate a PPTX package (must print OK).
@@ -216,7 +222,7 @@ pub struct BuildArgs {
     #[arg(required_unless_present = "study", conflicts_with = "study")]
     pub json: Option<PathBuf>,
 
-    /// Build from the local adult section folder without a scan or agent.
+    /// Build from local audience section folders without a scan or agent.
     #[arg(short = 'n', long)]
     pub study: Option<u32>,
 

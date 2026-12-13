@@ -243,6 +243,9 @@ pub struct Study {
     pub base_biblica: Option<StringOrList>,
 
     pub lectura: Lectura,
+    /// Independent reading passages, each with its own citation and continuations.
+    #[serde(default)]
+    pub lectura_bloques: Vec<Lectura>,
     /// Pre-packed whole-verse groups; else the builder packs with
     /// `pack_verses` (budget 280).
     #[serde(default, deserialize_with = "deserialize_verse_slides_option")]

@@ -19,7 +19,7 @@ pub enum VerseKind {
 /// `(number, " body…")`. Chapter:verse markers appear when Lectura spans
 /// a chapter boundary (e.g. 1 Samuel 15:22-16:13).
 pub(crate) fn split_verse(v: &str) -> Result<(String, String)> {
-    let re = Regex::new(r"(?s)^(\d+(?::\d+)?)\s+(.*)$").unwrap();
+    let re = Regex::new(r"(?s)^((?:(?:[1-3]\s+)?[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+\s+)?\d+(?::\d+)?)\s+(.*)$").unwrap();
     let caps = re
         .captures(v.trim_start())
         .ok_or_else(|| anyhow!("verse must start with number: {:.60}", v))?;
@@ -270,4 +270,16 @@ fn force_verse_no_autofit(shape_xml: &str) -> String {
         el.end,
         &format!("{open}{inner}<a:noAutofit/></a:bodyPr>"),
     )
+}
+
+#[cfg(test)]
+mod marker_tests {
+    use super::split_verse;
+    #[test]
+    fn preserves_book_and_chapter_markers_in_mixed_readings() {
+        for marker in ["18", "16:1", "Mateo 13:44", "Filipenses 3:7", "1 Pedro 2:7"] {
+            assert_eq!(split_verse(&format!("{marker} Palabras del versículo.")).unwrap(),
+                (marker.into(), " Palabras del versículo.".into()));
+        }
+    }
 }

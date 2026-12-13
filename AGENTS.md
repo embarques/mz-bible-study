@@ -470,3 +470,31 @@ If it fails: **fix and re-run** — do not tell the user the deck is ready.
 - Don’t `ElementTree.write()` `[Content_Types].xml` or `presentation.xml.rels`.  
 - Don’t deliver a deck that fails `mzbs validate` / `scripts/validate_pptx.py`.  
 - Don’t leave `ns0:` prefixes in `[Content_Types].xml` or `presentation.xml.rels`.
+
+### Youth CLI preparation and QA
+
+Use `lamad build -n N --audience youth` from the numbered text sections in `studies/youth/N/`; keep youth content and scan boundaries independent of adult. The CLI validates content, builds from the youth template, exports PDF, and writes internal reports under `generated/youth-reports/`. Finished study folders contain only `powerpoint/` and `pdf/`. Update memorization citations in both diagram data and drawing XML. Measure body and whole-verse packs against the actual panel and logo floor; inherited verse frames may extend beyond the slide and must be clamped before fitting. See `YOUTH_STUDY_PREPARATION.md`.
+
+**Youth Lectura passages:** follow the master template: one independent section per printed passage, citation on the first slide of each section and verses only on continuations. Store each passage in `02-lectura/block-NN.txt` (`CITA:` + whole verses), or JSON `lectura_bloques`. Never place a combined multi-book citation above the first passage.
+
+Youth rebuilt-PDF export must use a uniquely named on-disk snapshot so an older open PowerPoint deck cannot be reused. Verify each independent Lectura citation in the actual PDF, in addition to page count and bounds.
+
+**Youth density:** repack the complete Comentario, Introducción and A/B section rather than preserving sparse input page breaks. Measure the installed Verlag Light font and the actual logo picture (names vary, including Imagen 19). Use the available body height up to the logo margin, adjusting body type within 36–42pt when adding the next whole sentence; a tiny final sentence may join the previous slide with a further measured adjustment. Conclusión remains Times New Roman 42pt. Compare all body text before/after repacking and check rendered body bounds against each logo floor.
+
+### Youth quality gates — mandatory for every generated study
+
+These rules apply to **both Lectura Bíblica and every Texto Bíblico**, not just one slide type. Fix the CLI and its regression checks when a failure is found; patching one output is insufficient.
+
+- **Independent passages:** each book/chapter/passage starts a separate section with its own citation. Never combine `Mateo …; Filipenses …` in one verse-slide heading. A scenic TEMA header may retain its complete printed range.
+- **First slide and continuations:** show the citation once at the start of each passage. Display verse numbers below it, without duplicating the book/chapter on the first verse. Continuations show whole verses only; no repeated citation. Preserve chapter-change markers within a passage.
+- **Dense packing:** before opening a continuation, measure whether the next complete verse or sentence fits above the logo. If it fits, keep it on the previous slide. Repack sparse supplied breaks. Keep independent passages separate even if both would fit on one slide. Texto Bíblico may adjust within 40–44pt to pack whole verses; body rules above remain in effect.
+- **Verbatim content:** preserve every source verse and body sentence, order, punctuation and accents. No summaries, omitted words, duplicate verses, or cuts inside a verse/sentence.
+- **Logo and fit:** use the actual logo geometry, including differently named pictures. Rendered body text must remain above its logo floor; all PDF text must remain within the slide. Inspect scenic contrast and template layouts as well.
+- **Actual-output audit:** before marking a youth build complete, inspect the generated body and scripture XML for unnecessary continuations and audit the **actual exported PDF** against the source for every body section and Lectura/Texto passage, in order, word for word. Page-count validation alone is insufficient. Reject combined/missing/repeated citations, lost/repeated text, wrong continuation markers, or stale exports.
+- **Fresh export:** export a uniquely named snapshot of the rebuilt PPTX so an older open PowerPoint cannot supply the PDF. Regenerate PDF after every PPTX rebuild.
+- **Output parity:** deliver only `powerpoint/` and `pdf/` in the study folder. Diagnostic reports stay under `generated/`; never recreate `10/reports` or an equivalent final-output reports folder.
+- **Regression evidence:** tests must inject the known errors and assert rejection, including combined Texto citations, repeated citations, omitted/duplicated text, a verse split across pages, and an unnecessary continuation. A passing build is not enough without checking the rendered result.
+
+Implementation: `lamad-cli/src/content/youth_sections.rs` shares passage splitting; `lamad-cli/src/build/ooxml/fitting.rs` shares scripture-page creation; `lamad-cli/src/build/youth_report.rs` audits actual XML/PDF output. Keep the adult builder and youth master template intact.
+
+**Measure scripture with the template font:** youth Texto Bíblico uses Calibri; Lectura uses Arial. Never substitute Arial metrics for Calibri when deciding whether another whole verse fits. Quality gates must test deliberate sparse body continuations as well as sparse verse continuations, and omitted/repeated body text as well as scripture text.

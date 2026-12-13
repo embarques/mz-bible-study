@@ -628,3 +628,61 @@ Como se senalo anteriormente cuando Dios escoge.\n";
         assert!(!bad.ok());
     }
 }
+
+
+/// Youth sources are three pages. OCR the mixed full-width/column layout as a page,
+/// leaving adult column segmentation and exclusion rules unchanged.
+pub fn assert_youth_scan_coverage(
+    study: &crate::model::study::Study, pdf: &Path, pages: (u32, u32),
+    pdftoppm_path: Option<&Path>,
+) -> Result<()> {
+    if pages.1.checked_sub(pages.0) != Some(2) {
+        bail!("youth coverage requires exactly three content pages");
+    }
+    let number: u32 = study.numero_string().parse()?;
+    let dir = paths::generated_dir()?.join("youth-coverage").join(number.to_string());
+    fs::create_dir_all(&dir)?;
+    // Always rasterize this source. Never reuse another audience's cached pages.
+    let images = crate::rasterize_pages(pdf, &(pages.0..=pages.1).collect::<Vec<_>>(), &dir, pdftoppm_path)?;
+    let serialized = serde_json::to_string(study)?;
+    let extract = normalize(&serialized);
+    let mut required = 0;
+    let mut matched = 0;
+    let mut missing = Vec::new();
+    for image in images {
+        let raw = ocr_single(&image)?;
+        let cleaned = youth_scan_body(&raw);
+        for phrase in content_phrases(&cleaned) {
+            let norm = normalize(&phrase);
+            if norm.len() < MIN_SNIPPET_CHARS || !is_plausible_prose(&norm) { continue; }
+            required += 1;
+            if snippet_covered(&norm, &extract) { matched += 1; }
+            else { missing.push(truncate(&phrase, 140)); }
+        }
+    }
+    let ratio = if required == 0 { 0.0 } else { matched as f64 / required as f64 };
+    let report = serde_json::json!({"study": number, "pages": pages,
+        "matched": matched, "required": required, "ratio": ratio, "missing": missing});
+    let report_text = serde_json::to_string_pretty(&report)?;
+    fs::write(dir.join("coverage.json"), &report_text)?;
+    if ratio < MIN_COVERAGE {
+        bail!("youth scan coverage {:.0}% < 80%; inspect {}", ratio*100.0, dir.join("coverage.json").display());
+    }
+    progress::info(format!("youth scan coverage OK — {matched}/{required} snippets ({:.0}%)", ratio*100.0));
+    Ok(())
+}
+
+fn youth_scan_body(text: &str) -> String {
+    // Teacher instructions end at Introducción. The two sections can be side by
+    // side in the scan, so OCR artifacts still require the visual transcription pass.
+    let mut result = Vec::new();
+    let mut teacher = false;
+    for line in text.lines() {
+        let normalized = normalize(line);
+        if normalized.contains("preguntas de reflexion") || normalized.contains("para la proxima semana") { break; }
+        if normalized.contains("ideas para el maestro") { teacher = true; continue; }
+        if normalized.contains("introduccion") || normalized.contains("desarrollo del estudio") { teacher = false; }
+        if !teacher { result.push(line); }
+    }
+    result.join("\n")
+}
