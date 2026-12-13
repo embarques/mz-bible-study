@@ -26,7 +26,7 @@ pub fn set_section_chrome(path: &Path, title: &str, rango: &str, n: u32) -> Resu
 }
 
 /// Hundredths of a point — long section titles must shrink to pass QC and stay above the gray line.
-fn section_title_font_sz_hundredths(title: &str) -> u32 {
+pub(crate) fn section_title_font_sz_hundredths(title: &str) -> u32 {
     let n = title.chars().count();
     if n > 70 {
         2200

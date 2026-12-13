@@ -309,6 +309,27 @@ mod tests {
     }
 
     #[test]
+    fn purpose_gate_rejects_rendered_text_outside_its_card() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("ppt/slides/_rels")).unwrap();
+        fs::create_dir_all(temp.path().join("ppt/diagrams")).unwrap();
+        fs::write(temp.path().join("ppt/slides/slide3.xml"), r#"<p:graphicFrame><p:xfrm><a:off x="0" y="0"/></p:xfrm><dgm:relIds r:dm="rId1"/></p:graphicFrame>"#).unwrap();
+        fs::write(temp.path().join("ppt/slides/_rels/slide3.xml.rels"), r#"<Relationship Id="rId1" Target="../diagrams/data2.xml"/>"#).unwrap();
+        let drawing = ["Uno", "Dos", "Tres"].iter().enumerate().map(|(i, text)| format!(r#"<dsp:sp><a:xfrm><a:off x="0" y="{}"/><a:ext cx="8000000" cy="1000000"/></a:xfrm><a:t>{text}</a:t></dsp:sp>"#, 1_000_000 + i * 1_200_000)).collect::<String>();
+        fs::write(temp.path().join("ppt/diagrams/drawing2.xml"), &drawing).unwrap();
+        let correct = r#"<page><word xMin="10" yMin="90" xMax="50" yMax="110">Uno</word><word xMin="10" yMin="190" xMax="50" yMax="210">Dos</word><word xMin="10" yMin="280" xMax="50" yMax="300">Tres</word></page>"#;
+        let bbox = temp.path().join("bbox.html");
+        fs::write(&bbox, correct).unwrap();
+        verify_purpose_boxes(&bbox, temp.path(), &[3], &source()).unwrap();
+        fs::write(&bbox, correct.replace("yMin=\"90\"", "yMin=\"70\"")).unwrap();
+        assert!(verify_purpose_boxes(&bbox, temp.path(), &[3], &source()).is_err());
+        fs::write(&bbox, correct).unwrap();
+        let arrow = r#"<dsp:sp><a:xfrm><a:off x="0" y="1000000"/><a:ext cx="1000000" cy="1000000"/></a:xfrm><a:prstGeom prst="downArrow"/></dsp:sp>"#;
+        fs::write(temp.path().join("ppt/diagrams/drawing2.xml"), format!("{drawing}{arrow}")).unwrap();
+        assert!(verify_purpose_boxes(&bbox, temp.path(), &[3], &source()).is_err());
+    }
+
+    #[test]
     fn density_gate_rejects_unnecessary_continuation_but_keeps_passages_separate() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("ppt/slides");
@@ -395,6 +416,57 @@ fn audit_body_text(text: &str, study: &crate::model::study::Study) -> Result<()>
         if normalize(&source) != normalize(&actual) {
             bail!("PDF body text differs from verbatim source in {heading}; inspect omissions, repeats or wrong page breaks");
         }
+    }
+    Ok(())
+}
+
+/// Audit each rendered purpose against its own blue SmartArt card at 36pt.
+pub(crate) fn verify_purpose_boxes(bbox: &Path, work: &Path, order: &[u32], study: &crate::model::study::Study) -> Result<()> {
+    use super::ooxml::xml;
+    let index = order.iter().position(|n| *n == super::proto::PROTO.propositos).context("purpose slide missing")?;
+    let slide = fs::read_to_string(super::ooxml::slide_path(work, super::proto::PROTO.propositos))?;
+    let rels = fs::read_to_string(work.join("ppt/slides/_rels/slide3.xml.rels"))?;
+    let attribute = |tag: &str, name: &str| -> Result<String> {
+        Ok(regex::Regex::new(&format!(r#"\b{}="([^"]+)""#, regex::escape(name)))?.captures(tag).with_context(|| format!("missing {name}"))?[1].to_owned())
+    };
+    let relation = xml::all_elements(&rels, "Relationship").into_iter().find(|r| rels[r.start..r.end].contains("/data2.xml")).context("purpose data relationship")?;
+    let id = attribute(&rels[relation.start..relation.end], "Id")?;
+    let frame = xml::all_elements(&slide, "p:graphicFrame").into_iter().find(|f| slide[f.start..f.end].contains(&format!(r#"r:dm="{id}""#))).context("purpose frame")?;
+    let coordinates = regex::Regex::new(r#"<a:off x="(-?\d+)" y="(-?\d+)""#)?;
+    let frame_position = coordinates.captures(&slide[frame.start..frame.end]).context("purpose frame position")?;
+    let fx: f64 = frame_position[1].parse()?; let fy: f64 = frame_position[2].parse()?;
+    let drawing = fs::read_to_string(work.join("ppt/diagrams/drawing2.xml"))?;
+    let extent = regex::Regex::new(r#"<a:ext cx="(\d+)" cy="(\d+)""#)?;
+    let mut rectangles = Vec::new();
+    let mut arrows = Vec::new();
+    for shape in xml::all_elements(&drawing, "dsp:sp") {
+        let block = &drawing[shape.start..shape.end];
+        let has_text = xml::all_elements(block, "a:t").iter().any(|t| !t.inner(block, "a:t").trim().is_empty());
+        if !has_text && !block.contains(r#"prst="downArrow""#) { continue; }
+        let p = coordinates.captures(block).context("purpose card position")?;
+        let size = extent.captures(block).context("purpose card size")?;
+        let x = (fx + p[1].parse::<f64>()?) / 12700.0; let y = (fy + p[2].parse::<f64>()?) / 12700.0;
+        let rectangle = (x, y, x + size[1].parse::<f64>()? / 12700.0, y + size[2].parse::<f64>()? / 12700.0);
+        if has_text { rectangles.push(rectangle); } else { arrows.push(rectangle); }
+    }
+    let html = fs::read_to_string(bbox)?;
+    let page = regex::Regex::new(r"(?s)<page\b[^>]*>(.*?)</page>")?.captures_iter(&html).nth(index).context("purpose PDF page missing")?[1].to_owned();
+    let re = regex::Regex::new(r#"<word xMin="([0-9.]+)" yMin="([0-9.]+)" xMax="([0-9.]+)" yMax="([0-9.]+)">(.*?)</word>"#)?;
+    let words = re.captures_iter(&page).map(|c| -> Result<_> { Ok((quick_xml::escape::unescape(&c[5])?.into_owned(), c[1].parse::<f64>()?, c[2].parse::<f64>()?, c[3].parse::<f64>()?, c[4].parse::<f64>()?)) }).collect::<Result<Vec<_>>>()?;
+    let mut cursor = 0;
+    for (i, purpose) in study.propositos.iter().enumerate() {
+        let expected = purpose.split_whitespace().collect::<Vec<_>>();
+        let start = words[cursor..].windows(expected.len()).position(|w| w.iter().map(|v| v.0.as_str()).eq(expected.iter().copied())).context("purpose PDF wording does not match source")? + cursor;
+        let (left, top, right, bottom) = *rectangles.get(i).context("purpose card missing")?;
+        for word in &words[start..start + expected.len()] {
+            if word.1 < left + 1.0 || word.2 < top + 1.0 || word.3 > right - 1.0 || word.4 > bottom - 1.0 {
+                bail!("purpose {} touches or extends outside its blue card", i + 1);
+            }
+            if arrows.iter().any(|&(x0,y0,x1,y1)| word.3.min(x1) - word.1.max(x0) > 1.0 && word.4.min(y1) - word.2.max(y0) > 1.0) {
+                bail!("purpose {} text overlaps a decorative arrow", i + 1);
+            }
+        }
+        cursor = start + expected.len();
     }
     Ok(())
 }

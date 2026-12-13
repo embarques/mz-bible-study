@@ -93,3 +93,15 @@ slides, rejecting a continuation whose next sentence/verse still fits. PDF
 content auditing also compares every body section verbatim against source.
 Texto measurements use the template’s Calibri font; Lectura uses Arial. Tests
 inject missing/repeated body text and sparse body slides as well as verse errors.
+
+Long scenic titles obey both measured geometry and the existing title-length
+font cap. Scenic title/citation colors are selected from their actual image
+bands. Propósitos stays at 36pt: cached SmartArt text frames use the full card
+interior, taller text reflows the staircase and its arrows within the slide,
+and exported words must clear their card borders and every decorative arrow.
+
+Once the input PDF is archived under scans/complete/, regenerate from the
+prepared folders with `lamad build -n N --audience youth`; `prepare` deliberately
+rejects completed scans. `validate-content --pdf scans/complete/... --first-page`
+can still verify the original scan. Keep content preparation separate from
+repeatable local builds so no cloud extraction is needed for a rebuild.
