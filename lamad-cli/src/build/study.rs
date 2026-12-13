@@ -78,8 +78,14 @@ pub fn build_study(
 
     super::youth_report::write(&output, "powerpoint_validated", "PowerPoint ready; PDF export pending")?;
     if export_pdf {
-        let result = crate::export::export_one(&output).and_then(|pdf| {
+        // A uniquely named disk snapshot avoids PowerPoint exporting an older
+        // open presentation with the same name after the deck is rebuilt.
+        let snapshot = tempfile::Builder::new().prefix("lamad-youth-export-").tempdir()?;
+        let snapshot_pptx = snapshot.path().join(format!("{}.pptx", snapshot.path().file_name().unwrap().to_string_lossy()));
+        std::fs::copy(&output, &snapshot_pptx)?;
+        let result = crate::export::export_to(&snapshot_pptx, &crate::export::default_pdf_path(&output)).and_then(|pdf| {
             super::youth_report::verify(&pdf, order.len())?;
+            super::youth_report::verify_readings(&pdf, &crate::content::youth_sections::reading_blocks(&study)?)?;
             Ok(pdf)
         });
         if let Err(error) = result {
@@ -114,22 +120,26 @@ pub fn apply_study(build: &Path, study: &Study) -> Result<Vec<u32>> {
 
     // Lectura — pack + allocate.
     let lectura_panel = ooxml::fitting::Panel::read(&ooxml::slide_path(build, PROTO.lectura), "CuadroTexto 5")?;
-    let lectura_packs = lectura_panel.verses(&study.lectura_packs().concat(), &study.lectura.cita);
-    let lectura_nums = ooxml::allocate_slides(build, PROTO.lectura, lectura_packs.len())?;
+    let blocks = crate::content::youth_sections::reading_blocks(study)?;
+    let mut lectura_pages = Vec::new();
+    for block in blocks {
+        // The passage citation identifies the book/chapter; its first verse uses
+        // the printed verse number, rather than repeating the entire citation.
+        let marker = regex::Regex::new(r"^((?:[1-3]\s+)?[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+)\s+(\d+):(\d+)\s+")?;
+        let mut verses = block.versiculos.clone();
+        if let Some(first) = verses.first_mut() {
+            *first = marker.replace(first, "$3 ").into_owned();
+        }
+        for (index, pack) in lectura_panel.verses(&verses, &block.cita).into_iter().enumerate() {
+            lectura_pages.push((pack, (index == 0).then(|| block.cita.clone())));
+        }
+    }
+    let lectura_nums = ooxml::allocate_slides(build, PROTO.lectura, lectura_pages.len())?;
     order.extend(&lectura_nums);
-    for (i, &n) in lectura_nums.iter().enumerate() {
-        ooxml::set_verses(
-            &ooxml::slide_path(build, n),
-            &lectura_packs[i],
-            if i == 0 {
-                Some(study.lectura.cita.as_str())
-            } else {
-                None
-            },
-            VerseKind::Lectura,
-        )?;
-        let visible = if i == 0 { format!("{}\n{}", study.lectura.cita, lectura_packs[i].join("\n")) }
-            else { lectura_packs[i].join("\n") };
+    for (&n, (verses, citation)) in lectura_nums.iter().zip(&lectura_pages) {
+        ooxml::set_verses(&ooxml::slide_path(build, n), verses, citation.as_deref(), VerseKind::Lectura)?;
+        let visible = citation.as_ref().map(|c| format!("{c}\n{}", verses.join("\n")))
+            .unwrap_or_else(|| verses.join("\n"));
         lectura_panel.apply(&ooxml::slide_path(build, n), "CuadroTexto 5", &visible)?;
     }
 

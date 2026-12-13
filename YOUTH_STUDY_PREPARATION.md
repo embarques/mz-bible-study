@@ -15,8 +15,12 @@ Numbered folders are 01-title, 02-lectura, 03-propositos, 04-idea-principal,
 tema-1-B, tema-2, tema-2-A, tema-2-B, tema-3, tema-3-A, tema-3-B,
 conclusion and proximo, numbered sequentially.
 
-Title uses title.txt and base_biblica.txt. Lectura uses block-01.txt with CITA:
-on the first line and one complete verse per following line. Propósitos and
+Title uses title.txt and base_biblica.txt. Lectura uses one file per printed
+passage: block-01.txt, block-02.txt, etc., each with CITA: on the first line and
+one complete verse per following line. Each passage starts a separate section
+with its own citation; continuations have verses only. Never combine all books
+or chapters into a single citation header. JSON may supply lectura_bloques, an
+array of {cita, versiculos}, alongside the legacy lectura field. Propósitos and
 Idea Principal use content.txt. Para Memorizar uses texto.txt and cita.txt.
 Comentario, Introducción and Conclusión use body.txt. Tema headers use header.txt
 with TITULO: and RANGO:, plus texto-biblico.txt in the Lectura passage format.
@@ -55,7 +59,9 @@ Próximo for study 12.
 The configured output resolves to the Youth sibling of Adult. Each study has
 powerpoint/, pdf/ and reports/. reports/build.json records building,
 powerpoint_validated, pdf_failed or complete. Export checks PDF page count and
-extractable text and saves bounding-box evidence in reports/. Scan validation also writes
+extractable text and saves bounding-box evidence in reports/. Youth rebuilds
+export a uniquely named temporary snapshot to avoid stale open PowerPoint copies,
+and check that each independent reading citation appears in the PDF. Scan validation also writes
 reports/scan-coverage.json. Explicit --force-prepare retains the previous
 section tree in a previous-youth-sections-* folder before replacement. Inspect the
 actual PDF for appearance and source wording. A failed export returns an error

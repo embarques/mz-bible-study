@@ -73,3 +73,18 @@ pub(crate) fn verify(pdf: &Path, expected_pages: usize) -> Result<PathBuf> {
     fs::write(&dest, bbox)?;
     Ok(dest)
 }
+
+/// Detect a stale export even when its slide count still matches the rebuild.
+pub(crate) fn verify_readings(pdf: &Path, blocks: &[crate::model::study::Lectura]) -> Result<()> {
+    let output = Command::new("pdftotext").arg(pdf).arg("-").output()?;
+    if !output.status.success() { bail!("could not verify reading citations in PDF"); }
+    let text = String::from_utf8(output.stdout)?;
+    let pages = text.split('\u{000c}').map(|p| p.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>();
+    for block in blocks {
+        let beginning = format!("LECTURA BÍBLICA {} ", block.cita.split_whitespace().collect::<Vec<_>>().join(" "));
+        if !pages.iter().any(|page| page.starts_with(&beginning)) {
+            bail!("PDF is missing a separate reading section for {}; the export may be stale", block.cita);
+        }
+    }
+    Ok(())
+}

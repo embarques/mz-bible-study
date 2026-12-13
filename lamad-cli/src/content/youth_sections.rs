@@ -97,17 +97,10 @@ fn write_at(study: &Study, dest: &Path) -> Result<()> {
         "base_biblica.txt",
         &study.base_biblica_lines().join("\n"),
     )?;
-    let verses = study
-        .lectura_slides
-        .as_ref()
-        .map(|v| v.concat())
-        .unwrap_or_else(|| study.lectura.versiculos.clone());
-    put(
-        dest,
-        "02-lectura",
-        "block-01.txt",
-        &passage(&study.lectura.cita, &verses),
-    )?;
+    for (index, block) in reading_blocks(study)?.iter().enumerate() {
+        put(dest, "02-lectura", &format!("block-{:02}.txt", index + 1),
+            &passage(&block.cita, &block.versiculos))?;
+    }
     put(
         dest,
         "03-propositos",
@@ -320,6 +313,17 @@ pub fn load(path: &Path) -> Result<Study> {
             })
             .collect()
     };
+    let lectura_dir = section(path, "lectura")?;
+    let mut block_paths = fs::read_dir(&lectura_dir)?.map(|entry| entry.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    block_paths.retain(|p| p.file_name().and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("block-") && n.ends_with(".txt")));
+    block_paths.sort();
+    let lectura_bloques = block_paths.iter().map(|p| load_passage(p)).collect::<Result<Vec<_>>>()?;
+    let lectura = Lectura {
+        cita: lectura_bloques.iter().map(|b| b.cita.as_str()).collect::<Vec<_>>().join("; "),
+        versiculos: lectura_bloques.iter().flat_map(|b| b.versiculos.clone()).collect(),
+    };
     Ok(Study {
         numero: manifest.numero,
         titulo: front("title", "title.txt")?,
@@ -329,7 +333,8 @@ pub fn load(path: &Path) -> Result<Study> {
                 .map(str::to_owned)
                 .collect(),
         )),
-        lectura: load_passage(&section(path, "lectura")?.join("block-01.txt"))?,
+        lectura,
+        lectura_bloques,
         lectura_slides: None,
         propositos: front("propositos", "content.txt")?
             .lines()
@@ -354,7 +359,50 @@ pub fn load(path: &Path) -> Result<Study> {
     })
 }
 
+/// Keep each printed passage independent, including legacy combined JSON input.
+pub(crate) fn reading_blocks(study: &Study) -> Result<Vec<Lectura>> {
+    let blocks = if !study.lectura_bloques.is_empty() {
+        study.lectura_bloques.clone()
+    } else {
+        let citations = study.lectura.cita.split(';').map(str::trim)
+            .filter(|v| !v.is_empty()).collect::<Vec<_>>();
+        let verses = study.lectura_slides.as_ref().map(|v| v.concat())
+            .unwrap_or_else(|| study.lectura.versiculos.clone());
+        if citations.len() <= 1 {
+            vec![Lectura { cita: study.lectura.cita.clone(), versiculos: verses }]
+        } else {
+            let mut result = Vec::new();
+            let mut remaining = verses.as_slice();
+            for (index, citation) in citations.iter().enumerate() {
+                let end = if index + 1 == citations.len() { remaining.len() } else {
+                    let next = citations[index + 1];
+                    let reference = regex::Regex::new(r"(\d+):(\d+)")?;
+                    let target = reference.captures(next).context("reading citation needs chapter:verse")?;
+                    let verse_marker = regex::Regex::new(r"^(?:(?:[1-3]\s+)?[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+\s+)?(?:\d+:)?(\d+)\s")?;
+                    remaining.iter().enumerate().skip(1).find(|(_, v)| {
+                        v.starts_with(&format!("{}:", next.split_once(':').unwrap().0))
+                            || verse_marker.captures(v).is_some_and(|c| c[1] == target[2])
+                    }).map(|(i, _)| i)
+                        .context("combined reading needs identifiable passage starts; use lectura_bloques")?
+                };
+                result.push(Lectura { cita: citation.to_string(), versiculos: remaining[..end].to_vec() });
+                remaining = &remaining[end..];
+            }
+            result
+        }
+    };
+    for block in &blocks {
+        if block.cita.trim().is_empty() || block.versiculos.is_empty()
+            || block.versiculos.iter().any(|v| v.trim().is_empty()) {
+            bail!("each youth reading passage requires its own citation and whole verses");
+        }
+    }
+    if blocks.is_empty() { bail!("youth reading passages are missing"); }
+    Ok(blocks)
+}
+
 pub fn validate(study: &Study) -> Result<()> {
+    reading_blocks(study)?;
     if study.titulo.trim().is_empty()
         || study.idea_principal.trim().is_empty()
         || study.para_memorizar.texto.trim().is_empty()
@@ -450,6 +498,38 @@ mod tests {
         }))
         .unwrap()
     }
+    #[test]
+    fn legacy_numeric_verses_keep_separate_passages_in_the_same_chapter() {
+        let mut study = sample();
+        study.lectura.cita = "2 Reyes 4:18-21; 2 Reyes 4:32-34; 2 Reyes 4:35-36".into();
+        study.lectura.versiculos = [18,19,20,21,32,33,34,35,36].iter().map(|n| format!("{n} Texto." )).collect();
+        study.lectura_slides = None;
+        let blocks = reading_blocks(&study).unwrap();
+        assert_eq!(blocks.iter().map(|b| b.versiculos.len()).collect::<Vec<_>>(), vec![4,3,2]);
+    }
+
+    #[test]
+    fn independent_readings_roundtrip_and_legacy_markers_group_correctly() {
+        let mut study = sample();
+        study.lectura.cita = "Mateo 13:44-46; Filipenses 3:7,8; Lucas 18:18,22,23".into();
+        study.lectura.versiculos = vec!["Mateo 13:44 Primero.", "45 Segundo.", "46 Tercero.",
+            "Filipenses 3:7 Cuarto.", "8 Quinto.", "Lucas 18:18 Sexto.", "22 Séptimo.", "23 Octavo."]
+            .into_iter().map(str::to_owned).collect();
+        study.lectura_slides = None;
+        let blocks = reading_blocks(&study).unwrap();
+        assert_eq!(blocks.iter().map(|b| b.versiculos.len()).collect::<Vec<_>>(), vec![3, 2, 3]);
+        assert_eq!(blocks.iter().flat_map(|b| b.versiculos.clone()).collect::<Vec<_>>(), study.lectura.versiculos);
+        study.lectura_bloques = blocks;
+        let temp = tempfile::tempdir().unwrap();
+        write_at(&study, temp.path()).unwrap();
+        assert!(temp.path().join("02-lectura/block-03.txt").is_file());
+        let loaded = load(temp.path()).unwrap();
+        let result = reading_blocks(&loaded).unwrap();
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[1].cita, "Filipenses 3:7,8");
+        assert_eq!(result[2].versiculos, study.lectura_bloques[2].versiculos);
+    }
+
     #[test]
     fn text_folder_roundtrip_preserves_content_and_edits() {
         let temp = tempfile::tempdir().unwrap();
