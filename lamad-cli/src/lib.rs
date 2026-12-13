@@ -1108,6 +1108,11 @@ async fn prepare_one_study(one: PrepareOne<'_>) -> Result<StudyOutput> {
     }
 
     let json_path = &deliverables.json;
+    if job.audience == Audience::Youth {
+        let model = content::youth_sections::load(json_path)?;
+        content::youth_sections::validate(&model)?;
+        content::youth_sections::write(&model)?;
+    }
     let data: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(json_path)?)?;
     let title = data

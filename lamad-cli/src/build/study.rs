@@ -35,10 +35,8 @@ pub fn build_study(
         std::env::current_dir()?.join(output)
     };
 
-    let text = std::fs::read_to_string(&study_path)
-        .with_context(|| format!("read {}", study_path.display()))?;
-    let study: Study = serde_json::from_str(&text)
-        .with_context(|| format!("parse study JSON: {}", study_path.display()))?;
+    let study = crate::content::youth_sections::load(&study_path)?;
+    crate::content::youth_sections::validate(&study)?;
 
     let root = paths::project_root()?;
     let base_pptx = if let Some(t) = template {
@@ -78,33 +76,8 @@ pub fn build_study(
         .context("validation failed — not exporting PDF")?;
 
     if export_pdf {
-        if cfg!(target_os = "macos") {
-            let spin = crate::progress::Spinner::start(
-                "Exporting PDF via PowerPoint (this can take a minute)…",
-            );
-            match crate::export::export_one(&output) {
-                Ok(pdf) => spin.succeed(format!(
-                    "PDF {}",
-                    pdf.file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("exported")
-                )),
-                Err(e) => {
-                    spin.fail("PDF export failed");
-                    crate::progress::warn(format!(
-                        "PPTX is ready; PDF export failed ({e:#}). \
-                         Re-run: lamad export-pdf \"{}\"",
-                        output.display()
-                    ));
-                }
-            }
-        } else {
-            eprintln!(
-                "note: skipping PDF export (requires macOS + PowerPoint). \
-                 PPTX is ready; export later with: lamad export-pdf \"{}\"",
-                output.display()
-            );
-        }
+        crate::export::export_one(&output)
+            .context("PDF export failed; retry with lamad export-pdf using the saved PPTX")?;
     }
 
     Ok(output)

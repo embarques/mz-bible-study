@@ -22,3 +22,5 @@ pub use placeholders::{
     ensure_adult_placeholders, is_placeholder, note_real_image,
 };
 pub use scan_coverage::{assert_adult_scan_coverage, verify_adult_scan_coverage};
+
+pub mod youth_sections;
