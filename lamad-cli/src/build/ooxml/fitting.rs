@@ -11,6 +11,7 @@ pub(crate) struct Panel {
     bottom: i64,
     top: i64,
     sans: bool,
+    body: bool,
 }
 
 impl Panel {
@@ -25,27 +26,44 @@ impl Panel {
         let size = ext.captures(shape).context("body size missing")?;
         let width: i64 = size[1].parse()?;
         let height: i64 = size[2].parse()?;
-        let logo_top = xml
-            .find(r#"name="Imagen 8""#)
-            .and_then(|pos| off.captures(&xml[pos..]))
-            .and_then(|caps| caps[1].parse::<i64>().ok());
-        let bottom = logo_top
-            .map(|top| top - 100_000)
-            .unwrap_or(y + height)
-            .min(y + height).min(5_897_880);
+        let body = name == "Marcador de contenido 2";
+        // Youth logos use several picture names (Imagen 8, 19, 2). Locate
+        // bottom-band pictures by geometry instead of relying on one name.
+        let pictures = Regex::new(r"(?s)<p:pic\b.*?</p:pic>")?;
+        let logo_top = pictures.find_iter(&xml).filter_map(|picture| {
+            off.captures(picture.as_str()).and_then(|c| c[1].parse::<i64>().ok())
+        }).filter(|top| *top > 3_429_000).min();
+        let bottom = if body {
+            logo_top.map(|top| top - 100_000).unwrap_or((y + height).min(5_897_880))
+        } else {
+            logo_top.map(|top| top - 100_000).unwrap_or(y + height)
+                .min(y + height).min(5_897_880)
+        };
         Ok(Self {
             width: width as f32 / 12700.0 - 18.0,
             height: (bottom - y) as f32 / 12700.0 - 12.0,
             bottom,
             top: y,
+            body,
             sans: name == "TextBox 4" || name == "CuadroTexto 5" && xml.contains("LECTURA BÍBLICA"),
         })
     }
 
+    pub(crate) fn floor_points(&self) -> f64 {
+        self.bottom as f64 / 12700.0
+    }
+
     fn fits(&self, text: &str, size: u32) -> bool {
         static FONT: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+        static BODY: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
         static SANS: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
-        let bytes = if self.sans {
+        let bytes = if self.body {
+            BODY.get_or_init(|| {
+                std::env::var_os("HOME").and_then(|home| {
+                    fs::read(std::path::PathBuf::from(home).join("Library/Fonts/Verlag Light.ttf")).ok()
+                }).or_else(|| fs::read("/System/Library/Fonts/Supplemental/Arial.ttf").ok())
+            })
+        } else if self.sans {
             SANS.get_or_init(|| fs::read("/System/Library/Fonts/Supplemental/Arial.ttf").ok())
         } else {
             FONT.get_or_init(|| {
@@ -87,10 +105,9 @@ impl Panel {
     }
 
     pub(crate) fn pack(&self, original: &[String]) -> Vec<String> {
-        // Retain approved page breaks when every supplied pack fits.
-        if original.iter().all(|text| self.fits(text, 4200)) {
-            return original.to_vec();
-        }
+        // Repack the complete section: supplied breaks can leave room for the
+        // next whole sentence. Body size may adjust from 42pt down to 36pt.
+        let packing_size = if self.body { 3600 } else { 4200 };
         let mut packs = Vec::new();
         let mut current = String::new();
         let mut sentences: Vec<String> = Vec::new();
@@ -108,7 +125,7 @@ impl Panel {
             } else {
                 format!("{current} {sentence}")
             };
-            if !current.is_empty() && !self.fits(&trial, 4200) {
+            if !current.is_empty() && !self.fits(&trial, packing_size) {
                 packs.push(std::mem::take(&mut current));
             }
             if current.is_empty() {
@@ -125,7 +142,7 @@ impl Panel {
         if packs.len() > 1 && packs.last().unwrap().chars().count() < 70 {
             let last = packs.len() - 1;
             let combined = format!("{} {}", packs[last - 1], packs[last]);
-            if self.fits(&combined, 3200) {
+            if self.body && self.fits(&combined, 3200) {
                 packs.pop();
                 *packs.last_mut().unwrap() = combined;
             }
@@ -216,19 +233,30 @@ mod tests {
     }
 
     #[test]
-    fn repacking_preserves_all_words_and_short_approved_pages() {
+    fn body_uses_actual_logo_name_and_full_available_height() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("slide.xml");
+        fs::write(&path, r#"<p:sp><p:nvSpPr><p:cNvPr name="Marcador de contenido 2"/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="1000000"/><a:ext cx="11888771" cy="2000000"/></a:xfrm></p:spPr></p:sp><p:pic><p:nvPicPr><p:cNvPr name="Imagen 19"/></p:nvPicPr><p:spPr><a:xfrm><a:off x="0" y="5734602"/><a:ext cx="815245" cy="582318"/></a:xfrm></p:spPr></p:pic>"#).unwrap();
+        let panel = Panel::read(&path, "Marcador de contenido 2").unwrap();
+        assert_eq!(panel.bottom, 5_634_602);
+        assert!(panel.height > 350.0);
+    }
+
+    #[test]
+    fn repacking_preserves_words_and_merges_sparse_supplied_pages() {
         let panel = Panel {
             width: 800.0,
             height: 350.0,
             bottom: 6_000_000,
             top: 0,
             sans: false,
+            body: true,
         };
         let approved = vec![
             "Una frase breve.".to_string(),
             "Otra frase breve.".to_string(),
         ];
-        assert_eq!(panel.pack(&approved), approved);
+        assert_eq!(panel.pack(&approved), vec![approved.join(" ")]);
         let long =
             vec!["Una frase para comprobar la conservación de todas las palabras. ".repeat(30)];
         let packs = panel.pack(&long);

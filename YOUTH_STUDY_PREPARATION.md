@@ -73,3 +73,9 @@ memorization citation, Times New Roman 42pt Conclusión, whole verses, readable
 section headings and three unique scenic images. Compare every section's last
 sentence against the scan and check text stays above the logo. Review study 10
 before generating 11 and 12.
+
+Body packing measures the actual youth font and logo position. It merges sparse
+supplied breaks, packs whole sentences, and adjusts Comentario/Introducción/A-B
+body type within 36–42pt as needed (a tiny final sentence may require a further
+measured adjustment). The exported PDF is checked against each body logo floor.
+Reading sections, artwork, and the fixed 42pt Conclusión stay independent.

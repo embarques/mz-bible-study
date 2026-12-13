@@ -86,3 +86,22 @@ pub(crate) fn verify_readings(pdf: &Path, blocks: &[crate::model::study::Lectura
     }
     Ok(())
 }
+
+/// Check rendered text against each body slide's actual logo boundary.
+pub(crate) fn verify_body_floors(bbox: &Path, work: &Path, order: &[u32]) -> Result<()> {
+    let html = fs::read_to_string(bbox)?;
+    let pages = regex::Regex::new(r"(?s)<page\b[^>]*>(.*?)</page>")?;
+    let words = regex::Regex::new(r#"<word\b[^>]*yMax="([0-9.]+)""#)?;
+    for (index, page) in pages.captures_iter(&html).enumerate() {
+        let path = super::ooxml::slide_path(work, order[index]);
+        let xml = fs::read_to_string(&path)?;
+        if !xml.contains(r#"name="Marcador de contenido 2""#) { continue; }
+        let panel = super::ooxml::fitting::Panel::read(&path, "Marcador de contenido 2")?;
+        for word in words.captures_iter(&page[1]) {
+            if word[1].parse::<f64>()? > panel.floor_points() + 1.0 {
+                bail!("PDF body text reaches the logo boundary on slide {}", index + 1);
+            }
+        }
+    }
+    Ok(())
+}

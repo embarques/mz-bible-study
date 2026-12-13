@@ -76,3 +76,5 @@ OOXML pitfall: helpers that default to `bold=False` and delete `b="1"` will brea
 - Preserve the youth master and adult page discovery when updating youth.
 
 Youth Lectura: preserve independent passage sections as in the master. Use one `block-NN.txt` per citation (JSON `lectura_bloques`); each starts with its own citation and subsequent slides omit it. Do not flatten different books/chapters under one combined heading.
+
+Youth body density: discard sparse supplied page breaks and repack complete sections using installed Verlag Light metrics. Use the actual bottom-band logo geometry regardless of picture name (e.g. Imagen 19); measure whole sentences at 36–42pt and check rendered PDF text against the logo floor. Keep Conclusión Times New Roman 42pt and preserve every source word.

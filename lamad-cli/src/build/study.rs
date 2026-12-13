@@ -84,7 +84,8 @@ pub fn build_study(
         let snapshot_pptx = snapshot.path().join(format!("{}.pptx", snapshot.path().file_name().unwrap().to_string_lossy()));
         std::fs::copy(&output, &snapshot_pptx)?;
         let result = crate::export::export_to(&snapshot_pptx, &crate::export::default_pdf_path(&output)).and_then(|pdf| {
-            super::youth_report::verify(&pdf, order.len())?;
+            let bbox = super::youth_report::verify(&pdf, order.len())?;
+            super::youth_report::verify_body_floors(&bbox, &work, &order)?;
             super::youth_report::verify_readings(&pdf, &crate::content::youth_sections::reading_blocks(&study)?)?;
             Ok(pdf)
         });
