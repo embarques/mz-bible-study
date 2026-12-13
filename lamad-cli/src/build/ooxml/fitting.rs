@@ -12,6 +12,7 @@ pub(crate) struct Panel {
     top: i64,
     sans: bool,
     body: bool,
+    calibri: bool,
 }
 
 impl Panel {
@@ -22,7 +23,11 @@ impl Panel {
         let off = Regex::new(r#"<a:off\b[^>]*y="(-?\d+)""#)?;
         let ext = Regex::new(r#"<a:ext\b[^>]*cx="(\d+)"[^>]*cy="(\d+)""#)?;
         let y: i64 = off.captures(shape).context("body position missing")?[1].parse()?;
-        let y = if name == "TextBox 4" { y.max(856_357) } else { y };
+        let y = if name == "TextBox 4" {
+            y.max(856_357)
+        } else {
+            y
+        };
         let size = ext.captures(shape).context("body size missing")?;
         let width: i64 = size[1].parse()?;
         let height: i64 = size[2].parse()?;
@@ -30,14 +35,24 @@ impl Panel {
         // Youth logos use several picture names (Imagen 8, 19, 2). Locate
         // bottom-band pictures by geometry instead of relying on one name.
         let pictures = Regex::new(r"(?s)<p:pic\b.*?</p:pic>")?;
-        let logo_top = pictures.find_iter(&xml).filter_map(|picture| {
-            off.captures(picture.as_str()).and_then(|c| c[1].parse::<i64>().ok())
-        }).filter(|top| *top > 3_429_000).min();
+        let logo_top = pictures
+            .find_iter(&xml)
+            .filter_map(|picture| {
+                off.captures(picture.as_str())
+                    .and_then(|c| c[1].parse::<i64>().ok())
+            })
+            .filter(|top| *top > 3_429_000)
+            .min();
         let bottom = if body {
-            logo_top.map(|top| top - 100_000).unwrap_or((y + height).min(5_897_880))
+            logo_top
+                .map(|top| top - 100_000)
+                .unwrap_or((y + height).min(5_897_880))
         } else {
-            logo_top.map(|top| top - 100_000).unwrap_or(y + height)
-                .min(y + height).min(5_897_880)
+            logo_top
+                .map(|top| top - 100_000)
+                .unwrap_or(y + height)
+                .min(y + height)
+                .min(5_897_880)
         };
         Ok(Self {
             width: width as f32 / 12700.0 - 18.0,
@@ -45,6 +60,7 @@ impl Panel {
             bottom,
             top: y,
             body,
+            calibri: name == "TextBox 4",
             sans: name == "TextBox 4" || name == "CuadroTexto 5" && xml.contains("LECTURA BÍBLICA"),
         })
     }
@@ -53,15 +69,35 @@ impl Panel {
         self.bottom as f64 / 12700.0
     }
 
-    fn fits(&self, text: &str, size: u32) -> bool {
+    pub(crate) fn fits(&self, text: &str, size: u32) -> bool {
         static FONT: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
         static BODY: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+        static CALIBRI: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
         static SANS: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
         let bytes = if self.body {
             BODY.get_or_init(|| {
-                std::env::var_os("HOME").and_then(|home| {
-                    fs::read(std::path::PathBuf::from(home).join("Library/Fonts/Verlag Light.ttf")).ok()
-                }).or_else(|| fs::read("/System/Library/Fonts/Supplemental/Arial.ttf").ok())
+                std::env::var_os("HOME")
+                    .and_then(|home| {
+                        fs::read(
+                            std::path::PathBuf::from(home).join("Library/Fonts/Verlag Light.ttf"),
+                        )
+                        .ok()
+                    })
+                    .or_else(|| fs::read("/System/Library/Fonts/Supplemental/Arial.ttf").ok())
+            })
+        } else if self.calibri {
+            CALIBRI.get_or_init(|| {
+                fs::read(
+                    "/Applications/Microsoft PowerPoint.app/Contents/Resources/DFonts/Calibri.ttf",
+                )
+                .ok()
+                .or_else(|| {
+                    std::env::var_os("HOME").and_then(|home| {
+                        fs::read(std::path::PathBuf::from(home).join("Library/Fonts/Calibri.ttf"))
+                            .ok()
+                    })
+                })
+                .or_else(|| fs::read("/System/Library/Fonts/Supplemental/Arial.ttf").ok())
             })
         } else if self.sans {
             SANS.get_or_init(|| fs::read("/System/Library/Fonts/Supplemental/Arial.ttf").ok())
@@ -150,7 +186,27 @@ impl Panel {
         packs
     }
 
-    pub(crate) fn verses(&self, verses: &[String], citation: &str) -> Vec<Vec<String>> {
+    pub(crate) fn passages(
+        &self,
+        blocks: &[crate::model::study::Lectura],
+        size: u32,
+    ) -> Result<Vec<(Vec<String>, Option<String>)>> {
+        let marker = Regex::new(r"^((?:[1-3]\s+)?[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+)\s+(\d+):(\d+)\s+")?;
+        let mut pages = Vec::new();
+        for block in blocks {
+            let mut verses = block.versiculos.clone();
+            if let Some(first) = verses.first_mut() {
+                *first = marker.replace(first, "$3 ").into_owned();
+            }
+            let packs = self.verses_at(&verses, &block.cita, size);
+            for (index, pack) in packs.into_iter().enumerate() {
+                pages.push((pack, (index == 0).then(|| block.cita.clone())));
+            }
+        }
+        Ok(pages)
+    }
+
+    fn verses_at(&self, verses: &[String], citation: &str, size: u32) -> Vec<Vec<String>> {
         let mut packs = Vec::new();
         let mut current = Vec::new();
         for verse in verses {
@@ -161,22 +217,13 @@ impl Panel {
             } else {
                 trial.join("\n")
             };
-            if !current.is_empty() && !self.fits(&text, 4400) {
+            if !current.is_empty() && !self.fits(&text, size) {
                 packs.push(std::mem::take(&mut current));
             }
             current.push(verse.clone());
         }
         if !current.is_empty() {
             packs.push(current);
-        }
-        let count = packs.len();
-        if count > 1 && packs[count - 1].len() == 1 && packs[count - 2].len() > 1 {
-            let previous = packs[count - 2].last().unwrap().clone();
-            let combined = format!("{previous}\n{}", packs[count - 1][0]);
-            if self.fits(&combined, 4400) {
-                packs[count - 2].pop();
-                packs[count - 1].insert(0, previous);
-            }
         }
         packs
     }
@@ -251,6 +298,7 @@ mod tests {
             top: 0,
             sans: false,
             body: true,
+            calibri: false,
         };
         let approved = vec![
             "Una frase breve.".to_string(),

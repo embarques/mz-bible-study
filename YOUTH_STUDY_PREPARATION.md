@@ -79,3 +79,17 @@ supplied breaks, packs whole sentences, and adjusts Comentario/Introducción/A-B
 body type within 36–42pt as needed (a tiny final sentence may require a further
 measured adjustment). The exported PDF is checked against each body logo floor.
 Reading sections, artwork, and the fixed 42pt Conclusión stay independent.
+
+Lectura and every Texto Bíblico use the same passage separation and page creation
+path. A TEMA's scenic range remains complete, but its scripture pages split each
+printed citation into an independent passage. Texto packs whole verses at 40–44pt.
+Quality gates audit actual slide paragraphs for unnecessary continuations and
+actual PDF scripture sections in order, word for word, against source verses.
+Combined/repeated citations, missing/duplicated words and split verses fail the
+build. Regression tests deliberately inject these errors and require rejection.
+
+The mandatory density audit reads actual generated XML for body and scripture
+slides, rejecting a continuation whose next sentence/verse still fits. PDF
+content auditing also compares every body section verbatim against source.
+Texto measurements use the template’s Calibri font; Lectura uses Arial. Tests
+inject missing/repeated body text and sparse body slides as well as verse errors.

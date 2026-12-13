@@ -364,15 +364,30 @@ pub(crate) fn reading_blocks(study: &Study) -> Result<Vec<Lectura>> {
     let blocks = if !study.lectura_bloques.is_empty() {
         study.lectura_bloques.clone()
     } else {
-        let citations = study.lectura.cita.split(';').map(str::trim)
-            .filter(|v| !v.is_empty()).collect::<Vec<_>>();
         let verses = study.lectura_slides.as_ref().map(|v| v.concat())
             .unwrap_or_else(|| study.lectura.versiculos.clone());
+        scripture_blocks(&study.lectura.cita, &verses)?
+    };
+    for block in &blocks {
+        if block.cita.trim().is_empty() || block.versiculos.is_empty()
+            || block.versiculos.iter().any(|v| v.trim().is_empty()) {
+            bail!("each youth reading passage requires its own citation and whole verses");
+        }
+    }
+    if blocks.is_empty() { bail!("youth reading passages are missing"); }
+    Ok(blocks)
+}
+
+/// Shared passage boundaries for both Lectura and every Texto Bíblico point.
+pub(crate) fn scripture_blocks(citation: &str, verses: &[String]) -> Result<Vec<Lectura>> {
+    let blocks = {
+        let citations = citation.split(';').map(str::trim)
+            .filter(|v| !v.is_empty()).collect::<Vec<_>>();
         if citations.len() <= 1 {
-            vec![Lectura { cita: study.lectura.cita.clone(), versiculos: verses }]
+            vec![Lectura { cita: citation.to_owned(), versiculos: verses.to_vec() }]
         } else {
             let mut result = Vec::new();
-            let mut remaining = verses.as_slice();
+            let mut remaining = verses;
             for (index, citation) in citations.iter().enumerate() {
                 let end = if index + 1 == citations.len() { remaining.len() } else {
                     let next = citations[index + 1];
@@ -391,13 +406,9 @@ pub(crate) fn reading_blocks(study: &Study) -> Result<Vec<Lectura>> {
             result
         }
     };
-    for block in &blocks {
-        if block.cita.trim().is_empty() || block.versiculos.is_empty()
-            || block.versiculos.iter().any(|v| v.trim().is_empty()) {
-            bail!("each youth reading passage requires its own citation and whole verses");
-        }
+    if blocks.iter().any(|b| b.cita.trim().is_empty() || b.versiculos.is_empty()) {
+        bail!("each scripture passage needs a citation and verses");
     }
-    if blocks.is_empty() { bail!("youth reading passages are missing"); }
     Ok(blocks)
 }
 
@@ -428,6 +439,7 @@ pub fn validate(study: &Study) -> Result<()> {
         bail!("youth requires three development points");
     }
     for (index, point) in study.puntos.iter().enumerate() {
+        scripture_blocks(&point.rango, &point.punto_texto_packs().concat())?;
         if point.n != index as u32 + 1
             || point.titulo.trim().is_empty()
             || point.rango.trim().is_empty()

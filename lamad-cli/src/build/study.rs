@@ -62,6 +62,7 @@ pub fn build_study(
     ooxml::unzip_pptx(&base_pptx, &work)?;
     ooxml::fix_package_ns0(&work)?;
     let order = apply_study(&work, &study)?;
+    super::youth_report::verify_scripture_density(&work, &order)?;
     ooxml::set_active_order(&work, &order)?;
     ooxml::fix_package_ns_prefixes(&work)?;
 
@@ -86,14 +87,15 @@ pub fn build_study(
         let result = crate::export::export_to(&snapshot_pptx, &crate::export::default_pdf_path(&output)).and_then(|pdf| {
             let bbox = super::youth_report::verify(&pdf, order.len())?;
             super::youth_report::verify_body_floors(&bbox, &work, &order)?;
-            super::youth_report::verify_readings(&pdf, &crate::content::youth_sections::reading_blocks(&study)?)?;
+            super::youth_report::verify_scripture(&pdf, &study)?;
+            super::youth_report::verify_bodies(&pdf, &study)?;
             Ok(pdf)
         });
         if let Err(error) = result {
             super::youth_report::write(&output, "pdf_failed", &format!("{error:#}"))?;
             return Err(error).context("PDF export or verification failed; retry lamad export-pdf with the saved PPTX");
         }
-        super::youth_report::write(&output, "complete", "PowerPoint validated; PDF page count and text checked")?;
+        super::youth_report::write(&output, "complete", "PowerPoint validated; PDF verbatim text, scripture sections, packing, bounds and logo floors checked")?;
     }
 
     Ok(output)
@@ -122,19 +124,7 @@ pub fn apply_study(build: &Path, study: &Study) -> Result<Vec<u32>> {
     // Lectura — pack + allocate.
     let lectura_panel = ooxml::fitting::Panel::read(&ooxml::slide_path(build, PROTO.lectura), "CuadroTexto 5")?;
     let blocks = crate::content::youth_sections::reading_blocks(study)?;
-    let mut lectura_pages = Vec::new();
-    for block in blocks {
-        // The passage citation identifies the book/chapter; its first verse uses
-        // the printed verse number, rather than repeating the entire citation.
-        let marker = regex::Regex::new(r"^((?:[1-3]\s+)?[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+)\s+(\d+):(\d+)\s+")?;
-        let mut verses = block.versiculos.clone();
-        if let Some(first) = verses.first_mut() {
-            *first = marker.replace(first, "$3 ").into_owned();
-        }
-        for (index, pack) in lectura_panel.verses(&verses, &block.cita).into_iter().enumerate() {
-            lectura_pages.push((pack, (index == 0).then(|| block.cita.clone())));
-        }
-    }
+    let lectura_pages = lectura_panel.passages(&blocks, 4400)?;
     let lectura_nums = ooxml::allocate_slides(build, PROTO.lectura, lectura_pages.len())?;
     order.extend(&lectura_nums);
     for (&n, (verses, citation)) in lectura_nums.iter().zip(&lectura_pages) {
@@ -225,22 +215,14 @@ pub fn apply_study(build: &Path, study: &Study) -> Result<Vec<u32>> {
         title_panel.apply(&ooxml::slide_path(build, sec_n), "CuadroTexto 8", &format!("{}- {}", punto.n, punto.titulo))?;
 
         let texto_panel = ooxml::fitting::Panel::read(&ooxml::slide_path(build, PROTO.texto), "TextBox 4")?;
-        let tpacks = texto_panel.verses(&punto.punto_texto_packs().concat(), &punto.rango);
-        let texto_nums = ooxml::allocate_slides(build, PROTO.texto, tpacks.len())?;
+        let blocks = crate::content::youth_sections::scripture_blocks(&punto.rango, &punto.punto_texto_packs().concat())?;
+        let pages = texto_panel.passages(&blocks, 4000)?;
+        let texto_nums = ooxml::allocate_slides(build, PROTO.texto, pages.len())?;
         order.extend(&texto_nums);
-        for (j, &n) in texto_nums.iter().enumerate() {
-            ooxml::set_verses(
-                &ooxml::slide_path(build, n),
-                &tpacks[j],
-                if j == 0 {
-                    Some(punto.rango.as_str())
-                } else {
-                    None
-                },
-                VerseKind::Texto,
-            )?;
-            let visible = if j == 0 { format!("{}\n{}", punto.rango, tpacks[j].join("\n")) }
-                else { tpacks[j].join("\n") };
+        for (&n, (verses, citation)) in texto_nums.iter().zip(&pages) {
+            ooxml::set_verses(&ooxml::slide_path(build, n), verses, citation.as_deref(), VerseKind::Texto)?;
+            let visible = citation.as_ref().map(|c| format!("{c}\n{}", verses.join("\n")))
+                .unwrap_or_else(|| verses.join("\n"));
             texto_panel.apply(&ooxml::slide_path(build, n), "TextBox 4", &visible)?;
         }
 
