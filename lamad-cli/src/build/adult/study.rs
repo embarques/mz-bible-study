@@ -159,7 +159,7 @@ pub fn apply_adult_study(build: &Path, study: &AdultStudy) -> Result<Vec<u32>> {
         &study.base_biblica_lines(),
     )?;
 
-    let lectura_packs = lectura_antifonal_packs(study);
+    let lectura_packs = lectura_antifonal_packs(study)?;
     if lectura_packs.is_empty() {
         bail!("lectura_antifonal produced no verse packs");
     }
@@ -334,11 +334,13 @@ fn validate_counts(study: &AdultStudy) -> Result<()> {
     Ok(())
 }
 
+type ScripturePage = (Vec<String>, Option<String>);
+
 /// Same rules as youth Lectura Bíblica colours/structure, with an
 /// adult denser pack budget (see [`ADULT_LECTURA_BUDGET`]). Consecutive
 /// JSON passages that share the same `cita` are merged before packing so
 /// continuation slides do not repeat the citation title.
-fn lectura_antifonal_packs(study: &AdultStudy) -> Vec<(Vec<String>, Option<String>)> {
+fn lectura_antifonal_packs(study: &AdultStudy) -> Result<Vec<ScripturePage>> {
     let mut passages: Vec<(String, Vec<String>)> = Vec::new();
     for block in &study.lectura_antifonal {
         let cite_key = block.cita.trim().trim_end_matches(';').trim().to_string();
@@ -354,13 +356,36 @@ fn lectura_antifonal_packs(study: &AdultStudy) -> Vec<(Vec<String>, Option<Strin
 
     let mut out = Vec::new();
     for (cita, verses) in passages {
-        let packs = pack::pack_verses(&verses, ADULT_LECTURA_BUDGET);
-        for (i, pack) in packs.into_iter().enumerate() {
-            let cite = if i == 0 { Some(cita.clone()) } else { None };
-            out.push((pack, cite));
+        out.extend(passage_pages(&cita, &verses, ADULT_LECTURA_BUDGET)?);
+    }
+    Ok(out)
+}
+
+/// Resolve chapter-only references before splitting. Keep the printed
+/// chapter:verse marker on the first verse of a new adult passage.
+fn passage_pages(citation: &str, verses: &[String], budget: usize) -> Result<Vec<ScripturePage>> {
+    let reference = regex::Regex::new(r"^(?:(.+?)\s+)?(\d+:.*)$")?;
+    let mut book = "";
+    let mut citations = Vec::new();
+    for part in citation.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(caps) = reference.captures(part) {
+            if let Some(name) = caps.get(1) {
+                book = name.as_str();
+            }
+            citations.push(format!("{book} {}", &caps[2]).trim().to_owned());
+        } else {
+            citations.push(part.to_owned());
         }
     }
-    out
+    let blocks = crate::content::youth_sections::scripture_blocks(&citations.join("; "), verses)?;
+    let mut pages = Vec::new();
+    for block in blocks {
+        let mut heading = Some(block.cita);
+        for group in pack::pack_verses(&block.versiculos, budget) {
+            pages.push((group, heading.take()));
+        }
+    }
+    Ok(pages)
 }
 
 /// Reuse template slides 2–5; duplicate slide 2 when more packs are needed
@@ -538,7 +563,7 @@ fn fill_ab_block(
     image_slides.push(title_slide);
 
     if !citation_only {
-        let packs = texto_biblico_packs(&block.texto_biblico);
+        let packs = texto_biblico_packs(&block.texto_biblico)?;
         if packs.is_empty() {
             bail!("{label} texto_biblico produced no verse packs");
         }
@@ -579,21 +604,9 @@ fn fill_ab_block(
 
 fn texto_biblico_packs(
     passage: &crate::model::study::Lectura,
-) -> Vec<(Vec<String>, Option<String>)> {
+) -> Result<Vec<ScripturePage>> {
     let expanded = expand_glued_verses(&passage.versiculos);
-    let packs = pack::pack_verses(&expanded, VERSE_BUDGET);
-    packs
-        .into_iter()
-        .enumerate()
-        .map(|(i, pack)| {
-            let cite = if i == 0 {
-                Some(passage.cita.clone())
-            } else {
-                None
-            };
-            (pack, cite)
-        })
-        .collect()
+    passage_pages(&passage.cita, &expanded, VERSE_BUDGET)
 }
 
 fn allocate_from_proto(build: &Path, proto: u32, count: usize) -> Result<Vec<u32>> {
@@ -791,7 +804,7 @@ mod tests {
         assert_eq!(study.numero_string(), "24");
         assert_eq!(study.temas.len(), 3);
         assert!(!study.lectura_antifonal.is_empty());
-        let packs = lectura_antifonal_packs(&study);
+        let packs = lectura_antifonal_packs(&study).unwrap();
         // Denser adult budget still splits long Mateo 6:1-4 across slides.
         assert!(
             packs.len() >= study.lectura_antifonal.len(),
@@ -825,6 +838,37 @@ mod tests {
                 len <= ADULT_LECTURA_BUDGET,
                 "lectura pack over budget: {len} > {ADULT_LECTURA_BUDGET}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod passage_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_marker_wins_over_a_matching_number_in_the_previous_chapter() {
+        let verses = ["1 Primero", "3 Todavía aquí", "7:3 Nuevo capítulo"].map(String::from);
+        let pages = passage_pages("2 Crónicas 6:1,3; 7:3", &verses, 999).unwrap();
+        assert_eq!(pages[0].0, verses[..2]);
+        assert_eq!(pages[1].1.as_deref(), Some("2 Crónicas 7:3"));
+    }
+
+    #[test]
+    fn adult_passages_start_on_new_pages_with_full_citations() {
+        for (citation, second, marker) in [
+            ("2 Crónicas 6:14-15, 19-20; 7:1, 3", "2 Crónicas 7:1, 3", "7:1"),
+            ("1 Reyes 9:17-28; 2 Crónicas 8:1-10", "2 Crónicas 8:1-10", "8:1"),
+        ] {
+            let verses = vec!["17 Inicio".into(), "18 Sigue".into(), format!("{marker} Cambio"), "3 Fin".into()];
+            let pages = passage_pages(citation, &verses, 999).unwrap();
+            assert_eq!(pages.len(), 2);
+            assert_eq!(pages[0].1.as_deref(), citation.split(';').next());
+            assert_eq!(pages[1].1.as_deref(), Some(second));
+            assert_eq!(pages[1].0, verses[2..]);
+            let small = passage_pages(citation, &verses, 1).unwrap();
+            assert!(small[1].1.is_none() && small[3].1.is_none());
+            assert_eq!(small.into_iter().flat_map(|p| p.0).collect::<Vec<_>>(), verses);
         }
     }
 }

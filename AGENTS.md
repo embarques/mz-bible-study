@@ -506,3 +506,7 @@ Implementation: `lamad-cli/src/content/youth_sections.rs` shares passage splitti
 **Youth Propósitos fit:** retain 36pt and the three-card staircase. Cached SmartArt text frames must use the blue-card interior; measure Calibri Light, enlarge a card and shift following cards/arrows only as needed within the slide. Fail if it cannot fit. Audit the actual PDF purpose wording and each word’s bounds against its own blue card; text touching/outside the border blocks completion. Never shrink the purposes below 36pt or truncate their wording.
 
 Propósitos arrows must end before the following card’s text begins. The PDF card audit must reject any word overlapping a decorative arrow, as well as words outside or touching the blue card.
+
+### Adult scripture headings
+
+Start each independent Lectura Antifonal or Texto Bíblico passage on a new slide. Repeat the book in abbreviated chapter citations. Keep the printed chapter-change verse marker. Show the citation only on the first slide of its passage. Never merge across a citation when packing. Verify these boundaries in the exported PDF. Scenic headers retain the complete point or theme range.
