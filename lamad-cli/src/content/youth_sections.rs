@@ -394,10 +394,16 @@ pub(crate) fn scripture_blocks(citation: &str, verses: &[String]) -> Result<Vec<
                     let reference = regex::Regex::new(r"(\d+):(\d+)")?;
                     let target = reference.captures(next).context("reading citation needs chapter:verse")?;
                     let verse_marker = regex::Regex::new(r"^(?:(?:[1-3]\s+)?[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+\s+)?(?:\d+:)?(\d+)\s")?;
-                    remaining.iter().enumerate().skip(1).find(|(_, v)| {
-                        v.starts_with(&format!("{}:", next.split_once(':').unwrap().0))
-                            || verse_marker.captures(v).is_some_and(|c| c[1] == target[2])
-                    }).map(|(i, _)| i)
+                    // A bare number can also occur in the preceding chapter.
+                    // Prefer the explicit boundary when the scan provides one.
+                    let marker = format!("{}:{} ", &target[1], &target[2]);
+                    let full = format!("{}:{} ", next.split_once(':').unwrap().0, &target[2]);
+                    let candidates = remaining.iter().enumerate().skip(1);
+                    candidates.clone().find(|(_, v)| v.starts_with(&marker) || v.starts_with(&full))
+                        .or_else(|| candidates.into_iter().find(|(_, v)| {
+                            verse_marker.captures(v).is_some_and(|c| c[1] == target[2])
+                        }))
+                        .map(|(i, _)| i)
                         .context("combined reading needs identifiable passage starts; use lectura_bloques")?
                 };
                 result.push(Lectura { cita: citation.to_string(), versiculos: remaining[..end].to_vec() });

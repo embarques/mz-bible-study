@@ -22,3 +22,7 @@ Treat every adult estudio like finished **estudio 8** (`bible-studies/adult/8/` 
 - Deliver: `bible-studies/adult/{N}/powerpoint/` + `pdf/` after `lamad validate` OK.
 
 Full checklist: `AGENTS.md` → **Adult gold bar**. Layout: `lamad-cli/src/build/adult/LAYOUT_GUIDE.md`. External agents: `GENERATE_STUDY_AGENT.md`.
+
+### Adult scripture headings
+
+Start each independent Lectura Antifonal or Texto Bíblico passage on a new slide. Repeat the book in abbreviated chapter citations. Keep the printed chapter-change verse marker. Show the citation only on the first slide of its passage. Never merge across a citation when packing. Verify these boundaries in the exported PDF. Scenic headers retain the complete point or theme range.
